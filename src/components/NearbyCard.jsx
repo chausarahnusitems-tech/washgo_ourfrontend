@@ -7,6 +7,7 @@ import { cx } from "../lib/cx.js";
 import { formatVnd } from "../lib/booking.js";
 import { computeHoursModel } from "../lib/hours.js";
 import { Icon } from "./ui/Icon.jsx";
+import { OfferBadge } from "./ShopOffer.jsx";
 
 export function NearbyCard({ shop, t, onSelect }) {
   // Imported, info-only listing (not a Washgo partner yet) — no price / booking.
@@ -39,6 +40,7 @@ export function NearbyCard({ shop, t, onSelect }) {
       </div>
       <div className="flex min-w-0 flex-1 flex-col gap-1 p-3">
         <h3 className="truncate font-display text-base font-black leading-tight text-ink">{shop.name}</h3>
+        <OfferBadge shop={shop} className="self-start" />
 
         {/* Rating — amber star, matching the detail modal / list cards. */}
         <div className="flex items-center gap-1.5 text-[0.72rem]">

@@ -9,6 +9,7 @@ import { computeHoursModel } from "../lib/hours.js";
 import { useApp } from "../lib/AppContext.jsx";
 import { Icon } from "./ui/Icon.jsx";
 import { IconButton } from "./ui/Button.jsx";
+import { OfferBadge } from "./ShopOffer.jsx";
 
 export function ShopCard({ shop, t, onSelect, active = false }) {
   const router = useRouter();
@@ -83,6 +84,7 @@ export function ShopCard({ shop, t, onSelect, active = false }) {
             </IconButton>
           </div>
         </div>
+        <OfferBadge shop={shop} className="-mt-1 mb-1" />
 
         {/* Rating + min price — same treatment as the detail modal header. */}
         <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-xs">

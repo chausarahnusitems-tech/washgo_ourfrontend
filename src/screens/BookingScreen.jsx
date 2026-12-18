@@ -28,6 +28,7 @@ import { Icon } from "../components/ui/Icon.jsx";
 import { TopBar } from "../components/layout/TopBar.jsx";
 import { CarModelPicker } from "../components/booking/CarModelPicker.jsx";
 import { ServiceDetailsView } from "../components/ServiceDetailsView.jsx";
+import { OfferBox } from "../components/ShopOffer.jsx";
 
 export function BookingScreen({ shopId }) {
   const router = useRouter();
@@ -389,6 +390,9 @@ export function BookingScreen({ shopId }) {
     <section className="h-full overflow-y-auto overflow-x-hidden bg-white px-3.5 pb-16 pt-7 lg:bg-mist">
         <div className="mx-auto w-full max-w-2xl">
         <TopBar compact title={t("bookNow")} subtitle={shop.name} onBack={onBack} />
+
+        {/* Shop special offer (configured in src/data/offers.js). */}
+        <OfferBox shop={shop} className="mb-3" />
 
         {redeeming ? (
           <div className="mb-3 flex items-center gap-2 rounded-xl bg-lime-50 px-4 py-2 text-sm font-bold text-lime-700">
