@@ -12,6 +12,7 @@ import { computeHoursModel } from "../lib/hours.js";
 import { Icon } from "./ui/Icon.jsx";
 import { Button, IconButton } from "./ui/Button.jsx";
 import { cx } from "../lib/cx.js";
+import { OfferBadge, OfferBox } from "./ShopOffer.jsx";
 
 function ServiceChips({ shop, t }) {
   return (
@@ -284,6 +285,7 @@ export function ShopDetailCard({ shop, t, onClose, onBack, onBook, variant = "de
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <h1 className="font-display text-2xl font-black leading-tight">{shop.name}</h1>
+            <OfferBadge shop={shop} className="mt-1.5" />
             <p className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-sm">
               <span className="inline-flex items-center gap-1 font-bold text-ink">
                 <Icon name="Star" className="h-4 w-4 fill-amber-400 text-amber-400" />
@@ -325,6 +327,9 @@ export function ShopDetailCard({ shop, t, onClose, onBack, onBook, variant = "de
         <p aria-live="polite" className={cx("mt-1 text-xs font-bold text-wash-500", !copied && "sr-only")}>
           {copied ? t("linkCopied") : ""}
         </p>
+
+        {/* Shop special offer (configured in src/data/offers.js). */}
+        <OfferBox shop={shop} className="mt-3" />
 
         {/* Owner-uploaded gallery: a scroll-snap row when there's more than one
             photo, otherwise the single cover. Falls back to the hero image. */}
