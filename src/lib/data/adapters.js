@@ -90,6 +90,28 @@ export function adaptShop(row, origin = userLocation) {
     starting: row.starting_price ?? 0,
     wait: row.wait_minutes != null ? `${row.wait_minutes} min` : "",
     services: row.services ?? [],
+    // The shop's standard car wash — the service the free-wash voucher covers
+    // (defaults to the catalogue "Car Wash"; Würth Go uses its German-Standard).
+    standardServiceId: row.standard_service_id ?? "exterior",
+    // Per-shop custom (owner-defined) services — bookable alongside the catalogue
+    // ones. Keyed by uuid id; name is shown directly (not via i18n).
+    customServices: (row.shop_custom_services ?? []).map((c) => ({
+      id: c.id,
+      name: c.name,
+      price: c.price ?? 0,
+      imageUrl: c.image_url ?? null,
+      isOffer: Boolean(c.is_offer),
+      description: c.description ?? null,
+      videoUrl: c.video_url ?? null
+    })),
+    // Per-shop details (description + media) for CATALOGUE services, keyed by
+    // service id: { [serviceId]: { description, imageUrl, videoUrl } }.
+    serviceDetails: Object.fromEntries(
+      (row.shop_service_details ?? []).map((d) => [
+        d.service_id,
+        { description: d.description ?? null, imageUrl: d.image_url ?? null, videoUrl: d.video_url ?? null }
+      ])
+    ),
     imagePosition: row.image_position ?? "object-center",
     open: row.is_open ?? true,
     // null (not "") so the cards' `shop.hours ?? t("hours")` fallback fires for a

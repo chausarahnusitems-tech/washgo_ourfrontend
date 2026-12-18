@@ -16,7 +16,11 @@ export async function fetchCatalog(supabase) {
   const [shopsRes, servicesRes, plansRes] = await Promise.all([
     supabase
       .from("shops")
-      .select("*, shop_services(service_id), shop_photos(url, sort_order, is_cover)")
+      .select(
+        "*, shop_services(service_id), shop_photos(url, sort_order, is_cover), " +
+          "shop_custom_services(id, name, price, is_offer, image_url, description, video_url), " +
+          "shop_service_details(service_id, description, image_url, video_url)"
+      )
       .eq("status", "approved")
       .eq("published", true),
     supabase.from("services").select("*").order("price"),
@@ -37,7 +41,7 @@ export async function fetchBookings(supabase, userId) {
   const rows = unwrap(
     await supabase
       .from("bookings")
-      .select("*, booking_services(service_id), shops(name)")
+      .select("*, booking_services(service_id, custom_service_id), shops(name)")
       .eq("user_id", userId)
       // Hide unpaid card-checkout holds — they only become real bookings once the
       // PayOS webhook confirms them (pending_payment -> upcoming).
@@ -49,7 +53,11 @@ export async function fetchBookings(supabase, userId) {
       {
         ...row,
         shop_name: row.shops?.name,
-        services: (row.booking_services ?? []).map((s) => s.service_id)
+        // Catalogue lines carry service_id; custom-service lines carry
+        // custom_service_id (the per-shop uuid). Either is a valid bookable id.
+        services: (row.booking_services ?? [])
+          .map((s) => s.service_id ?? s.custom_service_id)
+          .filter(Boolean)
       },
       formatIsoLabel(row.scheduled_date) || row.scheduled_date
     )
@@ -79,7 +87,7 @@ export async function rpcTopUp(supabase, amount, note = "Wallet top-up") {
   return unwrap(await supabase.rpc("top_up", { p_amount: amount, p_note: note }));
 }
 
-export async function rpcCreateBooking(supabase, { shopId, date, slot, serviceIds, useVoucher, couponCode }) {
+export async function rpcCreateBooking(supabase, { shopId, date, slot, serviceIds, useVoucher, couponCode, expectedPlate }) {
   return unwrap(
     await supabase.rpc("create_booking", {
       p_shop_id: shopId,
@@ -87,7 +95,8 @@ export async function rpcCreateBooking(supabase, { shopId, date, slot, serviceId
       p_slot: slot,
       p_service_ids: serviceIds,
       p_use_voucher: Boolean(useVoucher),
-      p_coupon_code: couponCode || null
+      p_coupon_code: couponCode || null,
+      p_expected_plate: expectedPlate || null
     })
   );
 }
@@ -112,6 +121,22 @@ export async function fetchCoupon(supabase, code) {
     amountOff: data.amount_off ?? 0,
     description: data.description ?? ""
   };
+}
+
+// Upload a customer's vehicle photo to the public vehicle-photos bucket under
+// '<userId>/...' (storage RLS namespaces writes by user id, the first path
+// segment). Distinct timestamped filename so a re-upload never collides.
+// Returns the public URL — stored on the saved vehicle profile (profiles.vehicle).
+export async function uploadVehiclePhoto(supabase, userId, file) {
+  const ext = (file.name?.split(".").pop() || "jpg").toLowerCase();
+  const rand = Math.random().toString(36).slice(2, 8);
+  const path = `${userId}/vehicle-${Date.now()}-${rand}.${ext}`;
+  const { error } = await supabase.storage
+    .from("vehicle-photos")
+    .upload(path, file, { upsert: false, contentType: file.type });
+  if (error) throw error;
+  const { data: pub } = supabase.storage.from("vehicle-photos").getPublicUrl(path);
+  return `${pub.publicUrl}?t=${Date.now()}`;
 }
 
 export async function rpcUpdateBooking(supabase, { bookingId, date, slot, serviceIds }) {
@@ -398,7 +423,7 @@ export async function fetchOwnerBookings(supabase, shopIds) {
   const rows = unwrap(
     await supabase
       .from("bookings")
-      .select("*, booking_services(service_id), shops(name), conversations(id)")
+      .select("*, booking_services(service_id, custom_name), shops(name), conversations(id)")
       .in("shop_id", shopIds)
       // Owners only see confirmed bookings, not unpaid card-checkout holds.
       .neq("status", "pending_payment")
@@ -410,13 +435,78 @@ export async function fetchOwnerBookings(supabase, shopIds) {
     shop: row.shops?.name ?? row.shop_id,
     date: row.scheduled_date,
     time: row.slot_time,
-    services: (row.booking_services ?? []).map((s) => s.service_id),
+    createdAt: row.created_at ?? null,
+    // Each line is a catalogue service (id, label via i18n) or a custom one
+    // (name snapshot, shown directly). { id, name } lets the UI label both.
+    services: (row.booking_services ?? []).map((s) => ({ id: s.service_id, name: s.custom_name })),
     total: row.total ?? 0,
     status: row.status ?? "upcoming",
+    // Confirmation flow: arrival/completion timestamps, the captured photos, and
+    // the plate registered at booking time vs the one scanned at completion.
+    arrivedAt: row.arrived_at ?? null,
+    completedAt: row.completed_at ?? null,
+    intakePhotoUrl: row.intake_photo_url ?? null,
+    completionPhotoUrl: row.completion_photo_url ?? null,
+    expectedPlate: row.expected_plate ?? null,
+    scannedPlate: row.scanned_plate ?? null,
+    plateVerified: Boolean(row.plate_verified),
     // The per-booking chat. [0] is safe: conversations_booking_id_key enforces at
     // most one conversation per booking. RLS-scoped to threads the owner can see.
     conversationId: row.conversations?.[0]?.id ?? null
   }));
+}
+
+// ---- Booking confirmation (owner arrival/completion + plate scan) ----------
+// Owners have SELECT-only RLS on bookings, so the writes below go through the
+// SECURITY DEFINER RPCs in 20260625090000_booking_confirmation.sql.
+
+// Upload an arrival ('intake') or completion photo to the public booking-photos
+// bucket under '<shopId>/<bookingId>/...' (storage RLS namespaces writes by shop
+// id, the first path segment). Distinct timestamped filename so captures never
+// overwrite each other. Returns the public URL.
+export async function uploadBookingPhoto(supabase, shopId, bookingId, kind, file) {
+  const ext = (file.name?.split(".").pop() || "jpg").toLowerCase();
+  const rand = Math.random().toString(36).slice(2, 8);
+  const path = `${shopId}/${bookingId}/${kind}-${Date.now()}-${rand}.${ext}`;
+  const { error } = await supabase.storage
+    .from("booking-photos")
+    .upload(path, file, { upsert: false, contentType: file.type });
+  if (error) throw error;
+  const { data: pub } = supabase.storage.from("booking-photos").getPublicUrl(path);
+  return `${pub.publicUrl}?t=${Date.now()}`;
+}
+
+// Mark a booking arrived (car checked in) with the intake photo. Returns the
+// updated booking row.
+export async function rpcOwnerMarkArrived(supabase, bookingId, photoUrl = null, plate = null) {
+  return unwrap(
+    await supabase.rpc("owner_mark_arrived", {
+      p_booking_id: bookingId,
+      p_photo_url: photoUrl,
+      p_plate: plate
+    })
+  );
+}
+
+// Complete a booking with the completion photo + scanned plate. The RPC records
+// whether the scanned plate matches the one registered on the booking.
+export async function rpcOwnerCompleteBooking(supabase, bookingId, photoUrl = null, plate = null) {
+  return unwrap(
+    await supabase.rpc("owner_complete_booking", {
+      p_booking_id: bookingId,
+      p_photo_url: photoUrl,
+      p_plate: plate
+    })
+  );
+}
+
+// Resolve the booking's customer for the owner (name/phone/plate/car). profiles
+// RLS is self-only, so this goes through a SECURITY DEFINER RPC scoped to shops
+// the caller owns. Returns { full_name, phone, plate, car_model } | null.
+export async function fetchBookingCustomer(supabase, bookingId) {
+  return unwrap(
+    await supabase.rpc("get_booking_customer", { p_booking_id: bookingId })
+  );
 }
 
 // ---- Admin moderation ------------------------------------------------------
@@ -457,6 +547,13 @@ export async function fetchAdminShopCounts(supabase) {
     acc[r.status] = (acc[r.status] ?? 0) + 1;
     return acc;
   }, {});
+}
+
+// Completed bookings whose scanned plate didn't match the registered one.
+// Admins have no direct SELECT on bookings, so this goes through a SECURITY
+// DEFINER RPC that checks is_admin() internally.
+export async function fetchAdminPlateMismatches(supabase) {
+  return unwrap(await supabase.rpc("admin_plate_mismatches"));
 }
 
 // ---- Owner applications (admin) -------------------------------------------
@@ -633,6 +730,20 @@ export async function deleteSlotOverride(supabase, shopId, date) {
   );
 }
 
+// Close (or reopen) a whole date range for a shop in one call — e.g. a holiday
+// shutdown. Owner-scoped SECURITY DEFINER RPC; closures are enforced by the
+// booking RPCs (a closed day blocks bookings). Returns the number of days set.
+export async function setShopClosedRange(supabase, shopId, fromIso, toIso, closed = true) {
+  return unwrap(
+    await supabase.rpc("set_shop_closed_range", {
+      p_shop_id: shopId,
+      p_from: fromIso,
+      p_to: toIso,
+      p_closed: closed
+    })
+  );
+}
+
 export async function fetchCustomServices(supabase, shopId) {
   return unwrap(
     await supabase
@@ -666,6 +777,8 @@ export async function updateCustomService(supabase, id, patch) {
   if ("price" in patch) allowed.price = Math.round(patch.price);
   if ("isOffer" in patch) allowed.is_offer = Boolean(patch.isOffer);
   if ("imageUrl" in patch) allowed.image_url = patch.imageUrl ?? null;
+  if ("description" in patch) allowed.description = patch.description ?? null;
+  if ("videoUrl" in patch) allowed.video_url = patch.videoUrl ?? null;
   return unwrap(
     await supabase.from("shop_custom_services").update(allowed).eq("id", id).select("*").single()
   );
@@ -687,6 +800,54 @@ export async function uploadServiceImage(supabase, shopId, serviceId, file) {
   if (error) throw error;
   const { data: pub } = supabase.storage.from("shop-photos").getPublicUrl(path);
   return `${pub.publicUrl}?t=${Date.now()}`;
+}
+
+// Upload a short per-service video to the shop-videos bucket under
+// '<shopId>/services/<serviceKey>.<ext>' (shop-photos rejects video MIME, so
+// videos must live in shop-videos). `serviceKey` is a custom-service uuid or a
+// catalogue service id. Returns the cache-busted public URL.
+export async function uploadServiceVideo(supabase, shopId, serviceKey, file) {
+  const ext = (file.name.split(".").pop() || "mp4").toLowerCase();
+  const path = `${shopId}/services/${serviceKey}.${ext}`;
+  const { error } = await supabase.storage
+    .from("shop-videos")
+    .upload(path, file, { upsert: true, contentType: file.type });
+  if (error) throw error;
+  const { data: pub } = supabase.storage.from("shop-videos").getPublicUrl(path);
+  return `${pub.publicUrl}?t=${Date.now()}`;
+}
+
+// Per-shop details (description + media) for CATALOGUE services, keyed by the
+// catalogue service id. (Custom services carry their own detail columns.)
+export async function fetchShopServiceDetails(supabase, shopId) {
+  return unwrap(
+    await supabase
+      .from("shop_service_details")
+      .select("service_id, description, image_url, video_url")
+      .eq("shop_id", shopId)
+  );
+}
+
+// Create/replace a catalogue service's per-shop details. The details editor holds
+// all fields, so this writes the full set (a missing field clears that field).
+export async function upsertShopServiceDetails(supabase, shopId, serviceId, { description, imageUrl, videoUrl }) {
+  return unwrap(
+    await supabase
+      .from("shop_service_details")
+      .upsert(
+        {
+          shop_id: shopId,
+          service_id: serviceId,
+          description: description ?? null,
+          image_url: imageUrl ?? null,
+          video_url: videoUrl ?? null,
+          updated_at: new Date().toISOString()
+        },
+        { onConflict: "shop_id,service_id" }
+      )
+      .select("service_id, description, image_url, video_url")
+      .single()
+  );
 }
 
 // Per-slot availability for a shop+date (counts + cap + closed). RLS-safe RPC.
@@ -729,7 +890,7 @@ export async function fetchConversations(supabase, kind = null) {
     // conversation_reads is RLS-scoped to the caller, so the embed resolves to
     // the caller's own read mark (0 or 1 row) per conversation. bookings() (via
     // booking_id) carries the session a per-booking thread is about.
-    .select("*, shops(name), conversation_reads(last_read_at), bookings(scheduled_date, slot_time)")
+    .select("*, shops(name), conversation_reads(last_read_at), bookings(scheduled_date, slot_time, status)")
     .order("created_at", { ascending: false });
   if (kind) query = query.eq("kind", kind);
   const rows = unwrap(await query);
@@ -791,7 +952,10 @@ function mapConversationRow(r, person) {
     // Per-booking shop threads carry the booked session (null for other threads).
     bookingId: r.booking_id ?? null,
     bookingDate: r.bookings?.scheduled_date ?? null,
-    bookingSlot: r.bookings?.slot_time ?? null
+    bookingSlot: r.bookings?.slot_time ?? null,
+    // Booking lifecycle status so the chat can prompt the customer to close the
+    // thread once the wash is complete.
+    bookingStatus: r.bookings?.status ?? null
   };
 }
 
@@ -802,7 +966,7 @@ function mapConversationRow(r, person) {
 export async function fetchConversation(supabase, conversationId) {
   const { data, error } = await supabase
     .from("conversations")
-    .select("*, shops(name), conversation_reads(last_read_at), bookings(scheduled_date, slot_time)")
+    .select("*, shops(name), conversation_reads(last_read_at), bookings(scheduled_date, slot_time, status)")
     .eq("id", conversationId)
     .maybeSingle();
   if (error) throw error;

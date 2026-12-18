@@ -53,7 +53,7 @@ function blankState() {
     booking: null,
     // No demo vehicle defaults in backend mode — a real user fills these in (and
     // the profile-completion reward depends on them actually being empty first).
-    vehicle: { model: "", plate: "", notes: "" },
+    vehicle: { brand: "", model: "", plate: "", notes: "" },
     promo: null
   };
 }
@@ -492,7 +492,17 @@ export function AppProvider({ children }) {
       setState((prev) => ({ ...prev, funds: funds ?? prev.funds, selectedPlan: "premium" }));
       setAuth((prev) =>
         prev.profile
-          ? { ...prev, profile: { ...prev.profile, funds, selected_plan: "premium", membership_until } }
+          ? {
+              ...prev,
+              profile: {
+                ...prev.profile,
+                funds,
+                selected_plan: "premium",
+                membership_until,
+                membership_auto_renew: true,
+                membership_grace_until: null
+              }
+            }
           : prev
       );
       await refreshTransactions();
@@ -503,21 +513,58 @@ export function AppProvider({ children }) {
     }
   }, [demo, supabase, auth.user, refreshTransactions]);
 
+  // Manual cancel / resume of auto-renewal. Cancel keeps the perks until
+  // membership_until (then the daily renewal job lapses it to basic); resume
+  // re-arms the automatic monthly charge. Demo has no DB membership, so it just
+  // reflects the toggle locally.
+  const setMembershipAutoRenew = useCallback(
+    async (on) => {
+      if (demo) {
+        setAuth((prev) =>
+          prev.profile
+            ? { ...prev, profile: { ...prev.profile, membership_auto_renew: Boolean(on) } }
+            : prev
+        );
+        return true;
+      }
+      if (!supabase || !auth.user) return false;
+      try {
+        const res = await supabase.rpc("set_membership_auto_renew", { p_on: Boolean(on) });
+        if (res.error) throw res.error;
+        const next = res.data?.membership_auto_renew ?? Boolean(on);
+        setAuth((prev) =>
+          prev.profile
+            ? { ...prev, profile: { ...prev.profile, membership_auto_renew: next } }
+            : prev
+        );
+        return true;
+      } catch (error) {
+        console.error("[washgo] set_membership_auto_renew failed", error);
+        return false;
+      }
+    },
+    [demo, supabase, auth.user]
+  );
+
   // ---- Bookings -----------------------------------------------------------
 
   const confirmBooking = useCallback(
-    async (shopId, serviceIdsArg) => {
+    async (shopId, serviceIdsArg, opts = {}) => {
       if (demo) {
         let ok = false;
         setState((prev) => {
           const ids = serviceIdsArg ?? prev.selectedServices;
           const subtotal = getSubtotal(ids);
           if (subtotal <= 0) return prev;
-          const redeeming = Boolean(prev.pendingVoucher && prev.voucher);
+          const standardId = getCurrentShop(shopId)?.standardServiceId || "exterior";
+          // The free-wash voucher only engages when the shop's standard car wash is
+          // in the cart, and it covers ONLY that wash — extras are still charged.
+          const redeeming = Boolean(prev.pendingVoucher && prev.voucher && ids.includes(standardId));
           const membershipDiscount = getDiscount(prev.selectedPlan, ids);
           const couponDiscount = redeeming ? 0 : getCouponDiscount(prev.promo, subtotal, membershipDiscount);
           const baseTotal = Math.max(0, subtotal - membershipDiscount - couponDiscount);
-          const charge = redeeming ? 0 : baseTotal;
+          const freeWashAmount = redeeming ? getSubtotal([standardId]) : 0;
+          const charge = Math.max(0, baseTotal - freeWashAmount);
           if (charge > prev.funds) return prev;
           ok = true;
           const shop = getCurrentShop(shopId);
@@ -543,6 +590,8 @@ export function AppProvider({ children }) {
           if (redeeming) {
             return {
               ...prev,
+              // Voucher covers the standard wash; still pay for any extra services.
+              funds: prev.funds - charge,
               voucher: false,
               pendingVoucher: false,
               stamps: 0,
@@ -569,7 +618,10 @@ export function AppProvider({ children }) {
       if (!auth.user) return false;
       const serviceIds = serviceIdsArg ?? state.selectedServices;
       if (!serviceIds.length) return false;
-      const useVoucher = Boolean(state.pendingVoucher && state.voucher);
+      // The voucher only applies when the shop's standard car wash is in the cart
+      // (the server requires it and charges for any extra services).
+      const standardId = getCurrentShop(shopId)?.standardServiceId || "exterior";
+      const useVoucher = Boolean(state.pendingVoucher && state.voucher && serviceIds.includes(standardId));
       try {
         const res = await rpcCreateBooking(supabase, {
           shopId,
@@ -577,7 +629,10 @@ export function AppProvider({ children }) {
           slot: state.selectedTime,
           serviceIds,
           useVoucher,
-          couponCode: useVoucher ? null : state.promo?.code
+          couponCode: useVoucher ? null : state.promo?.code,
+          // Plate entered on the booking form; recorded on the booking so the
+          // owner's completion scan verifies against the right car.
+          expectedPlate: opts.expectedPlate || null
         });
         const bookings = await fetchBookings(supabase, auth.user.id);
         const booking = bookings.find((b) => b.id === res.booking_id) ?? bookings[0] ?? null;
@@ -624,9 +679,13 @@ export function AppProvider({ children }) {
           const couponDiscount = existing.coupon
             ? getCouponDiscount(existing.coupon, getSubtotal(services), membershipDiscount)
             : 0;
-          const newTotal = existing.freeWash
-            ? 0
-            : Math.max(0, getSubtotal(services) - membershipDiscount - couponDiscount);
+          const baseTotal = Math.max(0, getSubtotal(services) - membershipDiscount - couponDiscount);
+          // A free-wash booking keeps the standard wash free on edit (when it's
+          // still selected); everything else is charged.
+          const newTotal =
+            existing.freeWash && services.includes("exterior")
+              ? Math.max(0, baseTotal - getSubtotal(["exterior"]))
+              : baseTotal;
           const date = dateId
             ? getSelectedDateLabel(dateId, (key) => copy[prev.lang][key] ?? copy.en[key] ?? key)
             : existing.date;
@@ -906,6 +965,7 @@ export function AppProvider({ children }) {
       setSelectedPlan,
       topUpFunds,
       startMembership,
+      setMembershipAutoRenew,
       setVehicle,
       toggleService,
       setDate,
@@ -944,6 +1004,7 @@ export function AppProvider({ children }) {
       setSelectedPlan,
       topUpFunds,
       startMembership,
+      setMembershipAutoRenew,
       setVehicle,
       toggleService,
       setDate,

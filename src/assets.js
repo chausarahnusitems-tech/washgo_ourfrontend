@@ -4,7 +4,8 @@
 export const images = {
   hero: "/images/car-wash-hero.png",
   profile: "/images/profile-face.png",
-  car: "/images/car-icon.png"
+  car: "/images/car-icon.png",
+  membershipBg: "/images/premiumwash.png"
 };
 
 export const icons = {
@@ -17,5 +18,5 @@ export const icons = {
   miniMapBase: "/icons/minmapbase.svg",
   more: "/icons/more.svg",
   premiumCareForCar: "/icons/premium-care-for-car.svg",
-  washgoLogo: "/icons/washgologo.svg"
+  washgoLogo: "/images/washgo-logo.png"
 };

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { images } from "../assets.js";
 import { times } from "../data/catalog.js";
@@ -20,19 +20,21 @@ import {
 import { addMonths, buildMonthGrid, formatMonthLabel, resolveBookingIso, toIsoDate, WEEKDAYS_SHORT } from "../lib/calendar.js";
 import { useApp } from "../lib/AppContext.jsx";
 import { createClient } from "../lib/supabase/client.js";
-import { fetchSlotAvailability } from "../lib/data/api.js";
+import { fetchSlotAvailability, uploadVehiclePhoto } from "../lib/data/api.js";
 import { startCheckout } from "../lib/data/billing.js";
 import { useBackOr } from "../lib/useBackOr.js";
 import { Button } from "../components/ui/Button.jsx";
 import { Icon } from "../components/ui/Icon.jsx";
 import { TopBar } from "../components/layout/TopBar.jsx";
 import { CarModelPicker } from "../components/booking/CarModelPicker.jsx";
+import { ServiceDetailsView } from "../components/ServiceDetailsView.jsx";
+import { OfferBox } from "../components/ShopOffer.jsx";
 
 export function BookingScreen({ shopId }) {
   const router = useRouter();
   const onBack = useBackOr("/explore");
   const supabase = useMemo(() => createClient(), []);
-  const { t, state, catalog, mode, auth, requireAuth, promo, applyPromo, clearPromo, setDate: onDate, setTime: onTime, toggleService: onService, setVehicle: onVehicle, confirmBooking } = useApp();
+  const { t, state, catalog, mode, auth, requireAuth, promo, applyPromo, clearPromo, setDate: onDate, setTime: onTime, toggleService: onService, setVehicle, confirmBooking } = useApp();
 
   // Promo/referral code entry (item 4).
   const [promoInput, setPromoInput] = useState("");
@@ -58,8 +60,19 @@ export function BookingScreen({ shopId }) {
   // confirmBooking() is still in flight would create a duplicate booking.
   const [submitting, setSubmitting] = useState(false);
   const [bookError, setBookError] = useState(null);
+  // Service whose details modal (description + photo/video) the customer is viewing.
+  const [detailsService, setDetailsService] = useState(null);
   // Per-slot availability for the picked date (counts + cap + closed-day flag).
   const [availability, setAvailability] = useState(null);
+  // Vehicle: the booking form keeps a LOCAL copy seeded from the saved vehicle so
+  // editing here doesn't silently overwrite the saved profile — the "save" toggle
+  // (below) controls whether it's remembered. Model + plate are compulsory.
+  const [vehicleForm, setVehicleForm] = useState({ model: "", plate: "", notes: "", photoUrl: "" });
+  const [saveVehicle, setSaveVehicle] = useState(true);
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [photoError, setPhotoError] = useState(null);
+  const vehicleFileRef = useRef(null);
+  const vehicleSeededRef = useRef(false);
 
   // Resolve from the same live catalog the rest of the screen reads, so a valid
   // DB shop isn't briefly mistaken for not-found on a deep link.
@@ -97,6 +110,22 @@ export function BookingScreen({ shopId }) {
       active = false;
     };
   }, [mode, supabase, shop?.id, isoDate]);
+
+  // Autofill the vehicle fields from the saved profile vehicle once it loads (and
+  // only while the form is still untouched, so we never clobber what the user typed).
+  useEffect(() => {
+    if (vehicleSeededRef.current) return;
+    const v = state.vehicle;
+    if (v && (v.model || v.plate || v.photoUrl)) {
+      setVehicleForm({
+        model: v.model || "",
+        plate: v.plate || "",
+        notes: v.notes || "",
+        photoUrl: v.photoUrl || ""
+      });
+      vehicleSeededRef.current = true;
+    }
+  }, [state.vehicle]);
 
   // True when a slot is at capacity for the picked date.
   const slotFull = (time) =>
@@ -199,14 +228,69 @@ export function BookingScreen({ shopId }) {
   const ownServices = (shop.services ?? [])
     .map((id) => allServices.find((s) => s.id === id))
     .filter(Boolean);
-  const bookableServices = ownServices.length
+  // Per-shop details (description + media) for catalogue services, attached so
+  // customers can view them alongside each tile.
+  const shopServiceDetails = shop.serviceDetails ?? {};
+  const baseServices = (ownServices.length
     ? ownServices
-    : allServices.filter((s) => STANDARD_SERVICE_IDS.includes(s.id));
+    : allServices.filter((s) => STANDARD_SERVICE_IDS.includes(s.id))
+  ).map((s) => ({ ...s, ...(shopServiceDetails[s.id] ?? {}) }));
+  // The shop's own custom services are always bookable, priced from their row.
+  // `name` (vs an i18n id) marks them for label resolution below.
+  const customServices = (shop.customServices ?? []).map((c) => ({
+    id: c.id,
+    price: c.price,
+    name: c.name,
+    icon: "Sparkles",
+    description: c.description ?? null,
+    imageUrl: c.imageUrl ?? null,
+    videoUrl: c.videoUrl ?? null
+  }));
+  const bookableServices = [...baseServices, ...customServices];
   // Only price/book selections this shop actually offers — a stale global pick
   // from another shop shouldn't carry over here.
   const effectiveSelected = state.selectedServices.filter((id) =>
     bookableServices.some((s) => s.id === id)
   );
+
+  // --- Vehicle (compulsory details + photo + save-to-profile) --------------
+  const savedVehicle = state.vehicle ?? {};
+  const hasSavedVehicle = Boolean((savedVehicle.model || "").trim() || (savedVehicle.plate || "").trim());
+  // A wash needs to know which car it's for — block submit until model + plate are filled.
+  const vehicleComplete = Boolean(vehicleForm.model.trim() && vehicleForm.plate.trim());
+  const setVehicleField = (patch) => setVehicleForm((prev) => ({ ...prev, ...patch }));
+  const applySavedVehicle = () =>
+    setVehicleForm({
+      model: savedVehicle.model || "",
+      plate: savedVehicle.plate || "",
+      notes: savedVehicle.notes || "",
+      photoUrl: savedVehicle.photoUrl || ""
+    });
+  // Merge over the saved vehicle so fields we don't edit here (e.g. brand) survive.
+  const buildVehiclePayload = () => ({
+    ...savedVehicle,
+    model: vehicleForm.model.trim(),
+    plate: vehicleForm.plate.trim(),
+    notes: vehicleForm.notes,
+    photoUrl: vehicleForm.photoUrl || null
+  });
+
+  async function onVehiclePhoto(event) {
+    const file = event.target.files?.[0];
+    if (event.target) event.target.value = "";
+    if (!file || !auth.user) return; // photo upload needs a signed-in (backend) user
+    setPhotoError(null);
+    setPhotoBusy(true);
+    try {
+      const url = await uploadVehiclePhoto(supabase, auth.user.id, file);
+      setVehicleField({ photoUrl: url });
+    } catch (err) {
+      console.error("[washgo] vehicle photo upload failed", err);
+      setPhotoError(t("vehiclePhotoFailed"));
+    } finally {
+      setPhotoBusy(false);
+    }
+  }
 
   const onConfirm = async () => {
     if (submitting) return;
@@ -214,10 +298,20 @@ export function BookingScreen({ shopId }) {
       router.push("/login");
       return;
     }
+    if (!vehicleComplete) {
+      setBookError(t("vehicleRequired"));
+      return;
+    }
     setSubmitting(true);
     setBookError(null);
-    const ok = await confirmBooking(shop.id, effectiveSelected);
+    const next = buildVehiclePayload();
+    // The plate is recorded on the booking directly (p_expected_plate), so it's
+    // correct whether or not the user saves the vehicle to their profile.
+    const ok = await confirmBooking(shop.id, effectiveSelected, { expectedPlate: next.plate });
     if (ok) {
+      // Remember the vehicle for next time only if opted in (setVehicle persists
+      // it to the profile in backend mode via AppContext's vehicle effect).
+      if (saveVehicle) setVehicle(next);
       router.push("/confirmation");
       return; // leave the button disabled while we navigate away
     }
@@ -234,8 +328,16 @@ export function BookingScreen({ shopId }) {
       router.push("/login");
       return;
     }
+    if (!vehicleComplete) {
+      setBookError(t("vehicleRequired"));
+      return;
+    }
     setSubmitting(true);
     setBookError(null);
+    const next = buildVehiclePayload();
+    // The entered plate is sent through to the pending booking, so it's recorded
+    // regardless of the save toggle; remember the vehicle for next time if opted in.
+    if (saveVehicle) setVehicle(next);
     const err = await startCheckout({
       kind: "booking",
       shopId: shop.id,
@@ -243,6 +345,7 @@ export function BookingScreen({ shopId }) {
       slot: state.selectedTime,
       serviceIds: effectiveSelected,
       couponCode: promo?.code || null,
+      expectedPlate: next.plate,
       next: `/shops/${shop.id}/book`
     });
     if (err) {
@@ -255,16 +358,20 @@ export function BookingScreen({ shopId }) {
     }
   };
 
-  const selectedServices = getSelectedServices(effectiveSelected);
-  const subtotal = getSubtotal(effectiveSelected);
-  const discount = getDiscount(state.selectedPlan, effectiveSelected);
-  const total = getTotal(state.selectedPlan, effectiveSelected);
+  const selectedServices = getSelectedServices(effectiveSelected, bookableServices);
+  const subtotal = getSubtotal(effectiveSelected, bookableServices);
+  const discount = getDiscount(state.selectedPlan, effectiveSelected, bookableServices);
+  const total = getTotal(state.selectedPlan, effectiveSelected, bookableServices);
 
   // A pending free-wash voucher makes the booking free; otherwise the wallet
   // must cover the total (after any membership + promo-code discount).
-  const redeeming = Boolean(state.pendingVoucher && state.voucher);
+  const standardServiceId = shop.standardServiceId || "exterior";
+  const hasStandardWash = effectiveSelected.includes(standardServiceId);
+  const redeeming = Boolean(state.pendingVoucher && state.voucher && hasStandardWash);
+  // The free wash covers only the shop's standard car wash; extras are charged.
+  const freeWashAmount = redeeming ? (selectedServices.find((s) => s.id === standardServiceId)?.price ?? 0) : 0;
   const couponDiscount = redeeming ? 0 : getCouponDiscount(promo, subtotal, discount);
-  const charge = redeeming ? 0 : Math.max(0, total - couponDiscount);
+  const charge = Math.max(0, total - couponDiscount - freeWashAmount);
   const insufficient = charge > state.funds;
   // Exact amount the wallet is short by, for the top-up affordance (item 7).
   const shortfall = Math.max(0, charge - state.funds);
@@ -283,6 +390,9 @@ export function BookingScreen({ shopId }) {
     <section className="h-full overflow-y-auto overflow-x-hidden bg-white px-3.5 pb-16 pt-7 lg:bg-mist">
         <div className="mx-auto w-full max-w-2xl">
         <TopBar compact title={t("bookNow")} subtitle={shop.name} onBack={onBack} />
+
+        {/* Shop special offer (configured in src/data/offers.js). */}
+        <OfferBox shop={shop} className="mb-3" />
 
         {redeeming ? (
           <div className="mb-3 flex items-center gap-2 rounded-xl bg-lime-50 px-4 py-2 text-sm font-bold text-lime-700">
@@ -320,10 +430,12 @@ export function BookingScreen({ shopId }) {
               </span>
             ))}
             {grid.map((cell) => {
+              // Out-of-month days render as blanks so only the viewed month shows.
+              if (cell.muted) return <span key={cell.iso} aria-hidden="true" className="min-h-7" />;
               const selected =
                 cell.iso === state.selectedDate ||
                 (state.selectedDate === "today" && cell.iso === todayIso);
-              const disabled = cell.muted || cell.past || isWeeklyClosed(shop, cell.iso);
+              const disabled = cell.past || isWeeklyClosed(shop, cell.iso);
               return (
                 <button
                   key={cell.iso}
@@ -393,25 +505,39 @@ export function BookingScreen({ shopId }) {
           <div className="mt-3 grid grid-cols-2 gap-2">
             {bookableServices.map((service) => {
               const selected = state.selectedServices.includes(service.id);
+              const hasDetails = Boolean(service.description || service.imageUrl || service.videoUrl);
               return (
-                <button
-                  key={service.id}
-                  type="button"
-                  onClick={() => onService(service.id)}
-                  aria-pressed={selected}
-                  className={`relative flex aspect-square flex-col items-center justify-center gap-2 rounded-xl p-3 text-center transition ${
-                    selected ? "bg-wash-500 text-white shadow-cta" : "border border-black/10 bg-white text-ink"
-                  }`}
-                >
-                  {selected ? (
-                    <Icon name="Check" className="absolute right-2 top-2 h-4 w-4" />
+                <div key={service.id} className="relative">
+                  <button
+                    type="button"
+                    onClick={() => onService(service.id)}
+                    aria-pressed={selected}
+                    className={`relative flex aspect-square w-full flex-col items-center justify-center gap-2 rounded-xl p-3 text-center transition ${
+                      selected ? "bg-wash-500 text-white shadow-cta" : "border border-black/10 bg-white text-ink"
+                    }`}
+                  >
+                    {selected ? <Icon name="Check" className="absolute right-2 top-2 h-4 w-4" /> : null}
+                    <Icon name={service.icon} className="h-7 w-7" />
+                    <strong className="text-sm leading-tight">{service.name ?? t(service.id)}</strong>
+                    <span className={`text-xs ${selected ? "text-white/90" : "text-neutral-500"}`}>
+                      {formatVnd(service.price)} · {selected ? t("selected") : t("add")}
+                    </span>
+                  </button>
+                  {hasDetails ? (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDetailsService({ ...service, name: service.name ?? t(service.id) });
+                      }}
+                      aria-label={t("serviceDetails")}
+                      title={t("serviceDetails")}
+                      className="absolute left-2 top-2 grid h-6 w-6 place-items-center rounded-full bg-white/90 text-wash-600 shadow-sm transition hover:bg-white"
+                    >
+                      <Icon name="Info" className="h-3.5 w-3.5" />
+                    </button>
                   ) : null}
-                  <Icon name={service.icon} className="h-7 w-7" />
-                  <strong className="text-sm leading-tight">{t(service.id)}</strong>
-                  <span className={`text-xs ${selected ? "text-white/90" : "text-neutral-500"}`}>
-                    {formatVnd(service.price)} · {selected ? t("selected") : t("add")}
-                  </span>
-                </button>
+                </div>
               );
             })}
           </div>
@@ -435,39 +561,111 @@ export function BookingScreen({ shopId }) {
                 <span className="font-normal text-neutral-400">({shop.reviews})</span>
               </span>
             ) : null}
-            <p className="mt-1 text-xs text-neutral-600">{selectedServices.map((service) => t(service.id)).join(" · ")}</p>
+            <p className="mt-1 text-xs text-neutral-600">{selectedServices.map((service) => service.name ?? t(service.id)).join(" · ")}</p>
             <strong className="mt-1 block">{formatVnd(subtotal)}</strong>
           </div>
         </section>
 
         <section className="mt-3 rounded-xl border border-black/20 bg-white p-3">
-          <h2 className="font-display text-base font-black">{t("vehicleDetails")}</h2>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-base font-black">{t("vehicleDetails")}</h2>
+            {hasSavedVehicle ? (
+              <button
+                type="button"
+                onClick={applySavedVehicle}
+                className="inline-flex items-center gap-1 text-xs font-bold text-wash-600 hover:underline"
+              >
+                <Icon name="Car" className="h-3.5 w-3.5" />
+                {t("useSavedVehicle")}
+              </button>
+            ) : null}
+          </div>
+
           <label className="mt-3 block">
-            <span className="text-xs font-bold text-neutral-500">{t("vehicleModel")}</span>
+            <span className="text-xs font-bold text-neutral-500">{t("vehicleModel")} *</span>
             <CarModelPicker
-              value={state.vehicle.model}
-              onSelect={(model) => onVehicle({ model })}
+              value={vehicleForm.model}
+              onSelect={(model) => setVehicleField({ model })}
               t={t}
               placeholder={t("searchCarModel")}
             />
           </label>
           <label className="mt-3 block">
-            <span className="text-xs font-bold text-neutral-500">{t("licensePlate")}</span>
+            <span className="text-xs font-bold text-neutral-500">{t("licensePlate")} *</span>
             <input
-              value={state.vehicle.plate}
-              onChange={(event) => onVehicle({ plate: event.target.value })}
+              value={vehicleForm.plate}
+              onChange={(event) => setVehicleField({ plate: event.target.value })}
               className="mt-1 min-h-11 w-full rounded-xl border border-black/10 bg-neutral-100 px-3 outline-none focus:ring-4 focus:ring-wash-500/20"
             />
           </label>
+
+          {/* Vehicle photo (optional, backend only — needs storage). */}
+          {auth?.user ? (
+          <div className="mt-3">
+            <span className="text-xs font-bold text-neutral-500">{t("vehiclePhoto")}</span>
+            <input ref={vehicleFileRef} type="file" accept="image/*" className="hidden" onChange={onVehiclePhoto} />
+            {vehicleForm.photoUrl ? (
+              <div className="mt-1 flex items-center gap-3">
+                <img
+                  src={vehicleForm.photoUrl}
+                  alt={t("vehiclePhoto")}
+                  className="h-16 w-16 rounded-xl object-cover ring-1 ring-black/10"
+                />
+                <button
+                  type="button"
+                  onClick={() => vehicleFileRef.current?.click()}
+                  disabled={photoBusy}
+                  className="text-xs font-bold text-wash-600 hover:underline disabled:opacity-50"
+                >
+                  {photoBusy ? t("cfmUploading") : t("changePhoto")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVehicleField({ photoUrl: "" })}
+                  className="text-xs font-semibold text-neutral-500 hover:underline"
+                >
+                  {t("removePhoto")}
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => vehicleFileRef.current?.click()}
+                disabled={photoBusy}
+                className="mt-1 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-dashed border-black/20 bg-neutral-50 text-sm font-bold text-neutral-500 disabled:opacity-50"
+              >
+                <Icon name="ImagePlus" className="h-4 w-4" />
+                {photoBusy ? t("cfmUploading") : t("addVehiclePhoto")}
+              </button>
+            )}
+            {photoError ? <p className="mt-1 text-xs font-bold text-red-600">{photoError}</p> : null}
+          </div>
+          ) : null}
+
           <label className="mt-3 block">
             <span className="text-xs font-bold text-neutral-500">{t("notes")}</span>
             <textarea
-              value={state.vehicle.notes}
-              onChange={(event) => onVehicle({ notes: event.target.value })}
+              value={vehicleForm.notes}
+              onChange={(event) => setVehicleField({ notes: event.target.value })}
               placeholder={t("notesPlaceholder")}
               className="mt-1 min-h-20 w-full resize-none rounded-xl border border-black/10 bg-neutral-100 p-3 outline-none focus:ring-4 focus:ring-wash-500/20"
             />
           </label>
+
+          {/* Save the entered vehicle to the profile so it autofills next time. */}
+          <label className="mt-3 flex cursor-pointer items-center gap-2 text-sm text-neutral-600">
+            <input
+              type="checkbox"
+              checked={saveVehicle}
+              onChange={(event) => setSaveVehicle(event.target.checked)}
+              className="h-4 w-4 accent-wash-500"
+            />
+            {t("saveVehicleProfile")}
+          </label>
+
+          {!vehicleComplete ? (
+            <p className="mt-2 text-xs font-bold text-amber-600">{t("vehicleRequiredHint")}</p>
+          ) : null}
         </section>
 
         <section className="mt-3 rounded-xl border border-black/20 bg-white p-3">
@@ -475,7 +673,7 @@ export function BookingScreen({ shopId }) {
           <div className="mt-3 grid gap-2 text-sm">
             {selectedServices.map((service) => (
               <div key={service.id} className="flex justify-between">
-                <span>{t(service.id)}</span>
+                <span>{service.name ?? t(service.id)}</span>
                 <strong>{formatVnd(service.price)}</strong>
               </div>
             ))}
@@ -498,7 +696,7 @@ export function BookingScreen({ shopId }) {
             {redeeming ? (
               <div className="flex justify-between text-lime-700">
                 <span>{t("freeWashApplied")}</span>
-                <strong>-{formatVnd(total)}</strong>
+                <strong>-{formatVnd(freeWashAmount)}</strong>
               </div>
             ) : null}
             <div className="flex justify-between border-t border-black/10 pt-2 text-lg font-black">
@@ -588,7 +786,7 @@ export function BookingScreen({ shopId }) {
             bottom padding below, so it reads as the end of the form. The wallet
             path pays from the balance; the card path (backend, charge > 0) hands
             off to the hosted PayOS checkout. */}
-        <Button onClick={onConfirm} disabled={!total || insufficient || submitting || dateClosed || !slotSelectable} className="mt-5 min-h-[54px] w-full rounded-full px-4">
+        <Button onClick={onConfirm} disabled={!total || insufficient || submitting || dateClosed || !slotSelectable || !vehicleComplete} className="mt-5 min-h-[54px] w-full rounded-full px-4">
           <Icon name="Calendar" className="h-5 w-5" />
           <span className="grid flex-1 text-left">
             <strong>{mode === "backend" && !redeeming && charge > 0 ? t("payFromWallet") : t("book")}</strong>
@@ -602,7 +800,7 @@ export function BookingScreen({ shopId }) {
             type="button"
             variant="secondary"
             onClick={onPayCard}
-            disabled={submitting || dateClosed || !slotSelectable}
+            disabled={submitting || dateClosed || !slotSelectable || !vehicleComplete}
             className="mt-3 min-h-[54px] w-full rounded-full px-4"
           >
             <Icon name="WalletCards" className="h-5 w-5" />
@@ -614,6 +812,9 @@ export function BookingScreen({ shopId }) {
           </Button>
         ) : null}
         </div>
+        {detailsService ? (
+          <ServiceDetailsView service={detailsService} onClose={() => setDetailsService(null)} />
+        ) : null}
       </section>
   );
 }

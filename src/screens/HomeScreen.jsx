@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { icons, images } from "../assets.js";
 import { services as serviceCatalog } from "../data/catalog.js";
-import { formatVnd, getPreviousBooking, getShopById, getUpcomingBookings, getVisibleShops } from "../lib/booking.js";
+import { formatVnd, getPreviousBooking, getShopById, getUpcomingBookings, rankShops } from "../lib/booking.js";
 import { useApp } from "../lib/AppContext.jsx";
 import { useUrlNav } from "../lib/useUrlNav.js";
 import { useIsDesktop } from "../lib/useIsDesktop.js";
@@ -14,6 +14,9 @@ import { TopBar } from "../components/layout/TopBar.jsx";
 import { MapPreview } from "../components/map/MapPreview.jsx";
 import { ShopCard } from "../components/ShopCard.jsx";
 import { NearbyCard } from "../components/NearbyCard.jsx";
+import { BrandLogo } from "../components/vehicle/BrandLogo.jsx";
+import { VehicleEditModal } from "../components/vehicle/VehicleEditModal.jsx";
+import { brandFromModel } from "../data/carBrands.js";
 
 const homeServiceTiles = [
   { id: "exterior", icon: icons.carwash },
@@ -25,11 +28,14 @@ const homeServiceTiles = [
 
 export function HomeScreen() {
   const isDesktop = useIsDesktop();
-  const { t, state, setLang, auth } = useApp();
+  const { t, state, setLang, auth, catalog } = useApp();
   const { router, searchParams, setParams } = useUrlNav();
 
   const props = {
     state: { ...state, search: searchParams.get("q") ?? "" },
+    // Live, location-aware catalog (haversine distances) — the same source the
+    // explore map uses, so home distances match rather than showing seed values.
+    allShops: catalog.shops ?? [],
     t,
     isMember: state.selectedPlan === "premium",
     membershipUntil: auth?.profile?.membership_until ?? null,
@@ -51,6 +57,8 @@ export function HomeScreen() {
     onBook: () => router.push("/explore"),
     // Rebook a specific past booking's shop (Previous Booking card).
     onRebookShop: (shopId) => router.push(shopId ? `/shops/${shopId}/book` : "/explore"),
+    // Book a specific shop directly (Quick Actions "closest bookable" CTA).
+    onBookShop: (shopId) => router.push(`/shops/${shopId}/book`),
     onBookings: () => router.push("/bookings"),
     onPlans: () => router.push("/plans"),
     onTopUp: () => router.push("/topup")
@@ -65,8 +73,8 @@ export function HomeScreen() {
 /* ------------------------------------------------------------------ */
 /* Mobile (original single-column marketplace)                         */
 /* ------------------------------------------------------------------ */
-function HomeMobile({ state, t, onLang, onHome, onSearch, onShop, onExplore, onService, onTopUp }) {
-  const visibleShops = getVisibleShops(state.search);
+function HomeMobile({ state, allShops, t, onLang, onHome, onSearch, onShop, onExplore, onService, onTopUp }) {
+  const visibleShops = rankShops(allShops, state.search);
 
   return (
     <section className="h-full overflow-y-auto px-3.5 pb-5 pt-7">
@@ -166,8 +174,18 @@ function HomeMobile({ state, t, onLang, onHome, onSearch, onShop, onExplore, onS
 /* ------------------------------------------------------------------ */
 /* Desktop dashboard (image 1)                                         */
 /* ------------------------------------------------------------------ */
-function HomeDesktop({ state, t, isMember, membershipUntil, onShop, onExplore, onService, onBook, onRebookShop, onBookings, onPlans }) {
-  const nearbyShops = getVisibleShops("");
+function HomeDesktop({ state, allShops, t, isMember, membershipUntil, onShop, onExplore, onService, onBook, onRebookShop, onBookShop, onBookings, onPlans }) {
+  const nearbyShops = rankShops(allShops, "");
+  // Distance for sorting: the live haversine `distanceKm` (added by the context's
+  // liveCatalog from the user's location), falling back to parsing the "X.X km"
+  // string. Using the live catalog keeps these distances correct and consistent
+  // with the explore map.
+  const distanceOf = (shop) => {
+    if (typeof shop.distanceKm === "number") return shop.distanceKm;
+    const parsed = parseFloat(shop.distance);
+    return Number.isNaN(parsed) ? Infinity : parsed;
+  };
+  const byDistance = [...nearbyShops].sort((a, b) => distanceOf(a) - distanceOf(b));
   // Surface the user's actual next upcoming booking (seeded list), not a fake.
   const upcoming = getUpcomingBookings(state.bookings)[0] ?? null;
   // Most recent past booking (completed, cancelled, or an upcoming slot whose
@@ -175,25 +193,56 @@ function HomeDesktop({ state, t, isMember, membershipUntil, onShop, onExplore, o
   // getShopById returns null for a stale/unknown shop id (e.g. backend mode).
   const previous = getPreviousBooking(state.bookings);
   const previousShop = previous ? getShopById(previous.shopId) : null;
+  // Quick Actions surfaces the single nearest bookable car wash. It excludes the
+  // previous-booking shop (already offered for rebooking in the Previous Booking
+  // card) so the two cards never point at the same place; `closestIsNearby` flags
+  // the "right next to you" (<1km) case for emphasis.
+  const closestBookable =
+    byDistance.find((shop) => shop.listingType !== "directory" && shop.id !== previous?.shopId) ?? null;
+  const closestIsNearby = closestBookable ? distanceOf(closestBookable) < 1 : false;
+  // The "Nearby" rail shows the three closest, but always keep the bookable shop
+  // featured in Quick Actions present so the two stay consistent (it can otherwise
+  // be pushed out of the top three by directory listings or the rebook shop).
+  let closestShops = byDistance.slice(0, 3);
+  if (closestBookable && !closestShops.includes(closestBookable)) {
+    closestShops = [...byDistance.slice(0, 2), closestBookable];
+  }
+  const [vehicleOpen, setVehicleOpen] = useState(false);
+  const vehicleBrand = state.vehicle.brand || brandFromModel(state.vehicle.model);
 
   return (
+    <>
     <section className="h-full overflow-y-auto bg-mist">
       <div className="mx-auto grid w-full max-w-[1400px] grid-cols-[320px_1fr] gap-6 px-6 py-7 xl:px-10">
         {/* Left column */}
         <aside className="flex flex-col gap-4">
           <DashCard>
-            <CardHeader title={t("myVehicle")} />
-            <div className="mt-3 flex items-center gap-3">
-              <div className="grid h-16 w-24 shrink-0 place-items-center overflow-hidden rounded-xl bg-neutral-100">
-                <img src={images.car} alt="" className="h-full w-full object-contain p-1" />
-              </div>
-              <div className="min-w-0 text-right">
-                <strong className="block truncate font-display text-lg font-black">{state.vehicle.model}</strong>
-                <span className="block text-xs text-neutral-500">
-                  {t("licensePlateLabel")}: {state.vehicle.plate}
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-base font-black">{t("myVehicle")}</h2>
+              <button
+                type="button"
+                onClick={() => setVehicleOpen(true)}
+                aria-label={t("editVehicle")}
+                className="grid h-8 w-8 place-items-center rounded-full text-neutral-400 transition hover:bg-neutral-100 hover:text-ink"
+              >
+                <Icon name="Pencil" className="h-4 w-4" />
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setVehicleOpen(true)}
+              className="mt-3 flex w-full items-center gap-3 text-left"
+            >
+              <BrandLogo brand={vehicleBrand} size={64} />
+              <div className="min-w-0">
+                <strong className="block truncate font-display text-lg font-black">
+                  {state.vehicle.model || t("notSet")}
+                </strong>
+                <span className="block truncate text-xs text-neutral-500">
+                  {t("licensePlateLabel")}: {state.vehicle.plate || "—"}
                 </span>
               </div>
-            </div>
+            </button>
           </DashCard>
 
           <DashCard>
@@ -260,17 +309,37 @@ function HomeDesktop({ state, t, isMember, membershipUntil, onShop, onExplore, o
           <DashCard>
             <CardHeader title={t("quickActions")} />
             <div className="mt-3 grid gap-3">
-              <Button onClick={onBook}>
-                <Icon name="Car" className="h-5 w-5" />
-                {t("bookWash")}
-              </Button>
-              <Link
-                href="/claim/new"
-                className="inline-flex min-h-11 items-center justify-center gap-2 rounded-2xl border border-wash-300 bg-wash-50 px-4 text-sm font-bold text-wash-600 transition hover:bg-wash-100"
-              >
-                <Icon name="Plus" className="h-5 w-5" />
-                List your car wash
-              </Link>
+              {/* The single nearest bookable car wash — always offered as a quick
+                  way to get a wash close by, with a badge when it's right nearby. */}
+              {closestBookable ? (
+                <div className="grid gap-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[0.7rem] font-black uppercase tracking-wide text-neutral-500">
+                      <Icon name="LocateFixed" className="h-3.5 w-3.5" />
+                      {t("closestToYou")}
+                    </span>
+                    {closestIsNearby ? (
+                      <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[0.62rem] font-black text-emerald-600">
+                        {"< 1 km"}
+                      </span>
+                    ) : null}
+                  </div>
+                  <ShopCard shop={closestBookable} t={t} onSelect={onShop} />
+                  <Button onClick={() => onBookShop(closestBookable.id)}>
+                    <Icon name="Car" className="h-5 w-5" />
+                    {t("bookWash")}
+                  </Button>
+                </div>
+              ) : null}
+
+              {/* No bookable shop nearby — fall back to a generic browse CTA so the
+                  card is never empty. */}
+              {!closestBookable ? (
+                <Button onClick={onBook}>
+                  <Icon name="Car" className="h-5 w-5" />
+                  {t("bookWash")}
+                </Button>
+              ) : null}
             </div>
           </DashCard>
 
@@ -289,26 +358,37 @@ function HomeDesktop({ state, t, isMember, membershipUntil, onShop, onExplore, o
           <div className="grid grid-cols-2 gap-6">
             <PremiumCareCard t={t} aspectClass="aspect-[2/1]" imageWidthClass="w-[80%]" />
 
-            <section className="relative aspect-[2/1] overflow-hidden rounded-[20px] bg-[radial-gradient(circle_at_85%_20%,rgba(255,255,255,0.28),transparent_30%),linear-gradient(135deg,#9c0000,#c40000_60%,#ff5a4a)] p-6 text-white">
-              {isMember ? (
-                <>
-                  <h2 className="font-display text-2xl font-black">{t("proMember")}</h2>
-                  <p className="mt-3 text-sm text-white/90">
-                    {t("memberActiveUntil")}
-                    <br />
-                    <strong>{membershipUntil || t("active")}</strong>
-                  </p>
-                  <p className="mt-3 text-sm text-white/90">{t("unlimitedWashes")}</p>
-                </>
-              ) : (
-                <>
-                  <h2 className="font-display text-2xl font-black">{t("washgoMembership")}</h2>
-                  <p className="mt-3 text-sm text-white/90">{t("membershipPitch")}</p>
-                  <button type="button" onClick={onPlans} className="mt-4 inline-flex rounded-full bg-white/90 px-4 py-1.5 text-sm font-black text-wash-600">
-                    {t("joinMembership")}
-                  </button>
-                </>
-              )}
+            <section className="relative aspect-[2/1] overflow-hidden rounded-[20px] bg-[linear-gradient(135deg,#9c0000,#c40000_60%,#ff5a4a)] p-6 text-white">
+              {/* Decorative papercut artwork, full-bleed on the right. */}
+              <img
+                src={images.membershipBg}
+                alt=""
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 h-full w-full object-cover object-right"
+              />
+              {/* Red wash fading left→right keeps the title / CTA readable over it. */}
+              <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(90deg,#9c0000_0%,rgba(156,0,0,0.65)_40%,rgba(156,0,0,0)_72%)]" />
+              <div className="relative z-10">
+                {isMember ? (
+                  <>
+                    <h2 className="font-display text-2xl font-black">{t("proMember")}</h2>
+                    <p className="mt-3 text-sm text-white/90">
+                      {t("memberActiveUntil")}
+                      <br />
+                      <strong>{membershipUntil || t("active")}</strong>
+                    </p>
+                    <p className="mt-3 text-sm text-white/90">{t("unlimitedWashes")}</p>
+                  </>
+                ) : (
+                  <>
+                    <h2 className="font-display text-2xl font-black">{t("washgoMembership")}</h2>
+                    <p className="mt-3 text-sm text-white/90">{t("membershipPitch")}</p>
+                    <button type="button" onClick={onPlans} className="mt-4 inline-flex rounded-full bg-white/90 px-4 py-1.5 text-sm font-black text-wash-600">
+                      {t("joinMembership")}
+                    </button>
+                  </>
+                )}
+              </div>
             </section>
           </div>
 
@@ -320,7 +400,7 @@ function HomeDesktop({ state, t, isMember, membershipUntil, onShop, onExplore, o
               </button>
             </div>
             <div className="mt-3 grid grid-cols-3 gap-4">
-              {nearbyShops.map((shop) => (
+              {closestShops.map((shop) => (
                 <NearbyCard key={shop.id} shop={shop} t={t} onSelect={onShop} />
               ))}
             </div>
@@ -354,6 +434,8 @@ function HomeDesktop({ state, t, isMember, membershipUntil, onShop, onExplore, o
         </div>
       </div>
     </section>
+    <VehicleEditModal open={vehicleOpen} onClose={() => setVehicleOpen(false)} />
+    </>
   );
 }
 

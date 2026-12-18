@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { icons as svgIcons } from "../../assets.js";
 import { cx } from "../../lib/cx.js";
 import { useApp } from "../../lib/AppContext.jsx";
+import { useChatBadge } from "../../lib/useChatBadge.js";
 import { Icon } from "../ui/Icon.jsx";
 
 // Desktop top-nav highlight, keyed off the current route.
@@ -21,6 +22,7 @@ export function TopNav({ className }) {
   const { t, auth } = useApp();
   const pathname = usePathname();
   const active = activeKey(pathname);
+  const chatUnread = useChatBadge();
 
   const isSignedIn = Boolean(auth?.user);
   const displayName = isSignedIn ? auth.profile?.full_name || auth.user.email : null;
@@ -35,12 +37,19 @@ export function TopNav({ className }) {
 
   return (
     <header className={cx("sticky top-0 z-30 border-b border-black/10 bg-white/95 backdrop-blur", className)}>
-      <div className="mx-auto flex h-[68px] w-full max-w-[1400px] items-center gap-6 px-6 xl:px-10">
-        <Link href="/" aria-label={t("homeAria")} className="inline-flex shrink-0 items-center border-0 bg-transparent p-0">
-          <img src={svgIcons.washgoLogo} alt="Washgo" className="h-8 w-auto object-contain" />
+      {/* Logo, then the primary links left-aligned beside it, with the account
+          pushed to the right (ml-auto). A single row gap sets the logo-to-links
+          spacing — no doubled margin. */}
+      <div className="mx-auto flex h-[68px] w-full max-w-[1400px] items-center gap-8 px-6 xl:px-10">
+        <Link
+          href="/"
+          aria-label={t("homeAria")}
+          className="inline-flex shrink-0 items-center border-0 bg-transparent p-0"
+        >
+          <img src={svgIcons.washgoLogo} alt="Washgo" className="h-11 w-auto object-contain" />
         </Link>
 
-        <nav aria-label={t("primaryNav")} className="ml-6 flex items-center gap-7">
+        <nav aria-label={t("primaryNav")} className="flex items-center gap-7">
           {links.map((link) =>
             link.href ? (
               <Link
@@ -52,7 +61,14 @@ export function TopNav({ className }) {
                   active === link.key ? "font-black text-wash-500" : "font-semibold text-ink"
                 )}
               >
-                {link.label}
+                <span className="inline-flex items-center gap-1.5">
+                  {link.label}
+                  {link.key === "chat" && chatUnread > 0 ? (
+                    <span className="grid h-[18px] min-w-[18px] place-items-center rounded-full bg-wash-500 px-1 text-[0.62rem] font-black leading-none text-white">
+                      {chatUnread > 9 ? "9+" : chatUnread}
+                    </span>
+                  ) : null}
+                </span>
               </Link>
             ) : (
               <button
