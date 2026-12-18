@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { icons, images } from "../assets.js";
 import { services as serviceCatalog } from "../data/catalog.js";
-import { formatVnd, getPreviousBooking, getShopById, getUpcomingBookings, rankShops } from "../lib/booking.js";
+import { formatVnd, getPreviousBooking, getShopById, getUpcomingBookings, rankShops, sortByPartnerThenDistance } from "../lib/booking.js";
 import { useApp } from "../lib/AppContext.jsx";
 import { useUrlNav } from "../lib/useUrlNav.js";
 import { useIsDesktop } from "../lib/useIsDesktop.js";
@@ -74,7 +74,9 @@ export function HomeScreen() {
 /* Mobile (original single-column marketplace)                         */
 /* ------------------------------------------------------------------ */
 function HomeMobile({ state, allShops, t, onLang, onHome, onSearch, onShop, onExplore, onService, onTopUp }) {
-  const visibleShops = rankShops(allShops, state.search);
+  // Partner (bookable) shops first, then nearest — same order as the explore map.
+  // rankShops' sort is stable, so equal-scoring search hits keep this order too.
+  const visibleShops = rankShops(sortByPartnerThenDistance(allShops), state.search);
 
   return (
     <section className="h-full overflow-y-auto px-3.5 pb-5 pt-7">
@@ -175,7 +177,8 @@ function HomeMobile({ state, allShops, t, onLang, onHome, onSearch, onShop, onEx
 /* Desktop dashboard (image 1)                                         */
 /* ------------------------------------------------------------------ */
 function HomeDesktop({ state, allShops, t, isMember, membershipUntil, onShop, onExplore, onService, onBook, onRebookShop, onBookShop, onBookings, onPlans }) {
-  const nearbyShops = rankShops(allShops, "");
+  // Partner (bookable) shops first, then nearest — drives the "Recommended" grid.
+  const nearbyShops = sortByPartnerThenDistance(allShops);
   // Distance for sorting: the live haversine `distanceKm` (added by the context's
   // liveCatalog from the user's location), falling back to parsing the "X.X km"
   // string. Using the live catalog keeps these distances correct and consistent
