@@ -130,7 +130,8 @@ export function ExploreScreen() {
     onToggleFav: () => setParams({ fav: activeFav ? null : "1" }),
     onSelectMapShop: (id) => setParams({ shop: id }),
     onCloseMapShop: () => setParams({ shop: null }),
-    onBook: (id) => router.push(`/shops/${id}/book`)
+    // Map shop card "Book Now" opens the new booking layout (preview).
+    onBook: (id) => router.push(`/shops/${id}/book-v2`)
   };
 
   // Render nothing until the breakpoint is known, so neither layout flashes.
