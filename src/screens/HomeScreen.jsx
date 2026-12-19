@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { icons, images } from "../assets.js";
 import { services as serviceCatalog } from "../data/catalog.js";
-import { formatVnd, getPreviousBooking, getShopById, getUpcomingBookings, rankShops } from "../lib/booking.js";
+import { formatVnd, getPreviousBooking, getShopById, getUpcomingBookings, rankShops, sortByPartnerThenDistance } from "../lib/booking.js";
 import { useApp } from "../lib/AppContext.jsx";
 import { useUrlNav } from "../lib/useUrlNav.js";
 import { useIsDesktop } from "../lib/useIsDesktop.js";
@@ -73,8 +73,20 @@ export function HomeScreen() {
 /* ------------------------------------------------------------------ */
 /* Mobile (original single-column marketplace)                         */
 /* ------------------------------------------------------------------ */
+// Partner shops the business wants pinned to the front of the home lists
+// (desktop "Nearby car washes" rail, mobile list). Cards still show each shop's
+// real distance. Remove an id here to unpin it.
+const FEATURED_SHOP_IDS = ["t-drive"];
+const isFeatured = (shop) => FEATURED_SHOP_IDS.includes(shop.id);
+const pinFeatured = (shops) => [...shops.filter(isFeatured), ...shops.filter((shop) => !isFeatured(shop))];
+
 function HomeMobile({ state, allShops, t, onLang, onHome, onSearch, onShop, onExplore, onService, onTopUp }) {
-  const visibleShops = rankShops(allShops, state.search);
+  // Partner (bookable) shops first, then nearest — same order as the explore map.
+  // rankShops' sort is stable, so equal-scoring search hits keep this order too.
+  // With no search, featured partners are pinned to the top.
+  const visibleShops = state.search?.trim()
+    ? rankShops(sortByPartnerThenDistance(allShops), state.search)
+    : pinFeatured(sortByPartnerThenDistance(allShops));
 
   return (
     <section className="h-full overflow-y-auto px-3.5 pb-5 pt-7">
@@ -175,7 +187,8 @@ function HomeMobile({ state, allShops, t, onLang, onHome, onSearch, onShop, onEx
 /* Desktop dashboard (image 1)                                         */
 /* ------------------------------------------------------------------ */
 function HomeDesktop({ state, allShops, t, isMember, membershipUntil, onShop, onExplore, onService, onBook, onRebookShop, onBookShop, onBookings, onPlans }) {
-  const nearbyShops = rankShops(allShops, "");
+  // Partner (bookable) shops first, then nearest — drives the "Recommended" grid.
+  const nearbyShops = sortByPartnerThenDistance(allShops);
   // Distance for sorting: the live haversine `distanceKm` (added by the context's
   // liveCatalog from the user's location), falling back to parsing the "X.X km"
   // string. Using the live catalog keeps these distances correct and consistent
@@ -200,12 +213,13 @@ function HomeDesktop({ state, allShops, t, isMember, membershipUntil, onShop, on
   const closestBookable =
     byDistance.find((shop) => shop.listingType !== "directory" && shop.id !== previous?.shopId) ?? null;
   const closestIsNearby = closestBookable ? distanceOf(closestBookable) < 1 : false;
-  // The "Nearby" rail shows the three closest, but always keep the bookable shop
-  // featured in Quick Actions present so the two stay consistent (it can otherwise
-  // be pushed out of the top three by directory listings or the rebook shop).
-  let closestShops = byDistance.slice(0, 3);
+  // The "Nearby" rail leads with any FEATURED_SHOP_IDS, then the closest shops,
+  // and always keeps the bookable shop featured in Quick Actions present so the
+  // two stay consistent (it can otherwise be pushed out of the top three by
+  // directory listings or the rebook shop).
+  let closestShops = pinFeatured(byDistance).slice(0, 3);
   if (closestBookable && !closestShops.includes(closestBookable)) {
-    closestShops = [...byDistance.slice(0, 2), closestBookable];
+    closestShops = [...closestShops.slice(0, 2), closestBookable];
   }
   const [vehicleOpen, setVehicleOpen] = useState(false);
   const vehicleBrand = state.vehicle.brand || brandFromModel(state.vehicle.model);
