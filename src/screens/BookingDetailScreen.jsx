@@ -372,7 +372,7 @@ export function BookingDetailScreen({ bookingId }) {
             </>
           ) : (
             <>
-              <Button onClick={() => router.push(`/shops/${shop.id}/book`)} className="min-h-[52px] w-full rounded-2xl">
+              <Button onClick={() => router.push(`/shops/${shop.id}/book-v2`)} className="min-h-[52px] w-full rounded-2xl">
                 <Icon name="RotateCcw" className="h-5 w-5" />
                 {t("rebook")}
               </Button>
