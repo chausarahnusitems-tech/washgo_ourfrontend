@@ -32,6 +32,7 @@ import { Icon } from "../components/ui/Icon.jsx";
 import { CarModelPicker } from "../components/booking/CarModelPicker.jsx";
 import { ServiceDetailsView } from "../components/ServiceDetailsView.jsx";
 import { OfferBadge, OfferBox } from "../components/ShopOffer.jsx";
+import { itemPrice, menuItems, shopMenu, variantId } from "../data/shopMenus.js";
 
 // Reference palette (WASH GO! brand sheet): red #CB422D, ink #241F1E, mist #F1F1F2.
 const FONT_HREF = "https://fonts.googleapis.com/css2?family=Anton&family=Poppins:wght@400;500;600;700&display=swap";
@@ -63,6 +64,11 @@ export function BookingScreenV2({ shopId }) {
   const [vehicleForm, setVehicleForm] = useState({ model: "", plate: "", notes: "" });
   const [promoInput, setPromoInput] = useState("");
   const [promoError, setPromoError] = useState(false);
+  // Shop menu selections (only used when the shop has a menu, see shopMenus.js).
+  const [tab, setTab] = useState("wash");
+  const [kind, setKind] = useState("car");
+  const [sel, setSel] = useState({ size: { car: 1, bike: 1 }, origin: 1 });
+  const [oil, setOil] = useState("");
 
   const shop = (catalog.shops ?? []).find((s) => s.id === shopId) ?? null;
 
@@ -131,13 +137,15 @@ export function BookingScreenV2({ shopId }) {
   const all = catalog.services ?? [];
   const own = (shop.services ?? []).map((id) => all.find((s) => s.id === id)).filter(Boolean);
   const details = shop.serviceDetails ?? {};
-  const services = [
-    ...(own.length ? own : all.filter((s) => STANDARD.includes(s.id))).map((s) => ({ ...s, ...(details[s.id] ?? {}) })),
-    ...(shop.customServices ?? []).map((c) => ({
-      id: c.id, price: c.price, name: c.name, description: c.description ?? null,
-      imageUrl: c.imageUrl ?? null, videoUrl: c.videoUrl ?? null
-    }))
-  ];
+  // A shop with a menu books only its menu's priced services (size / origin
+  // variants); other shops keep the catalogue + custom services list.
+  const menu = shopMenu(shop);
+  const customs = (shop.customServices ?? []).map((c) => ({
+    ...c, description: c.description ?? null, imageUrl: c.imageUrl ?? null, videoUrl: c.videoUrl ?? null
+  }));
+  const services = menu
+    ? customs
+    : [...(own.length ? own : all.filter((s) => STANDARD.includes(s.id))).map((s) => ({ ...s, ...(details[s.id] ?? {}) })), ...customs];
   const nameOf = (s) => s.name ?? t(s.id);
   const selectedIds = state.selectedServices.filter((id) => services.some((s) => s.id === id));
   const selected = getSelectedServices(selectedIds, services);
@@ -156,6 +164,59 @@ export function BookingScreenV2({ shopId }) {
   const slotOk = slots.includes(state.selectedTime) && !slotFull(state.selectedTime);
   const n = selectedIds.length;
 
+  // ---- menu helpers ---------------------------------------------------------
+  const items = menu ? menuItems(menu) : [];
+  const kVnd = (v) => formatVnd(v);
+  const priceLabel = (pr) =>
+    pr.ask ? "Ask shop" : pr.lo === 0 && pr.hi === 0 ? "Free" : pr.lo === pr.hi ? kVnd(pr.lo) : `${kVnd(pr.lo)} – ${kVnd(pr.hi)}`;
+  const svcPriceLabel = (s) => priceLabel(s.ask ? { ask: true } : s.range ? { lo: s.range[0], hi: s.range[1] } : { lo: s.price, hi: s.price });
+  // Range items charge the lower price; the upper bound and "Ask shop" items are
+  // settled with the shop, so the estimate shows a range / "+ quote".
+  const rangeExtra = selected.reduce((sum, s) => sum + (s.range ? s.range[1] - s.range[0] : 0), 0);
+  const hasAsk = selected.some((s) => s.ask);
+  const estimate = `${rangeExtra ? `${kVnd(charge)} – ${kVnd(charge + rangeExtra)}` : kVnd(charge)}${hasAsk ? " + quote" : ""}`;
+  const selectedMenuItems = items.filter((it) => selectedIds.some((id) => id === it.id || id.startsWith(`${it.id}.`)));
+  const vehicleLabel = menu
+    ? [
+        menu.vehicles[kind].label,
+        menu.vehicles[kind].sizes[sel.size[kind]],
+        kind === "car" && selectedMenuItems.some((it) => it.o) ? menu.origins[sel.origin] : null
+      ].filter(Boolean).join(" · ")
+    : null;
+
+  // Swap every selected item to its variant under a new size / origin.
+  const applySel = (nextSel) => {
+    for (const it of items) {
+      const from = variantId(it, sel);
+      const to = variantId(it, nextSel);
+      if (from !== to && selectedIds.includes(from)) {
+        toggleService(from);
+        toggleService(to);
+      }
+    }
+    setSel(nextSel);
+  };
+  // Switching Car / Motorbike drops the other vehicle's services.
+  const applyKind = (k) => {
+    for (const id of selectedIds) {
+      const it = items.find((x) => id === x.id || id.startsWith(`${x.id}.`));
+      if (it && it.vehicle !== k) toggleService(id);
+    }
+    if (k === "bike") setOil("");
+    setKind(k);
+  };
+  const pickOil = (name) => {
+    const next = oil === name ? "" : name;
+    setOil(next);
+    const addId = menu?.tabs.find((x) => x.products)?.products.addsService;
+    const addItem = items.find((x) => x.id === addId);
+    if (next && addItem) {
+      if (kind !== "car") applyKind("car");
+      const vid = variantId(addItem, sel);
+      if (!selectedIds.includes(vid)) toggleService(vid);
+    }
+  };
+
   const days = Array.from({ length: 14 }, (_, i) => {
     const d = new Date();
     d.setDate(d.getDate() + i);
@@ -167,6 +228,12 @@ export function BookingScreenV2({ shopId }) {
     setError(null);
     setStep(0);
     setPayMethod(shortfall > 0 && canCard ? "card" : "wallet");
+    if (menu) {
+      setVehicleForm((f) => {
+        const rest = f.notes.replace(/^Preferred oil: .*\n?/m, "").trim();
+        return { ...f, notes: oil ? `Preferred oil: ${oil}${rest ? `\n${rest}` : ""}` : rest };
+      });
+    }
     setSheetOpen(true);
   };
 
@@ -203,7 +270,7 @@ export function BookingScreenV2({ shopId }) {
       }
       return; // redirected to the payment page
     }
-    const ok = await confirmBooking(shop.id, selectedIds, { expectedPlate: v.plate });
+    const ok = await confirmBooking(shop.id, selectedIds, { expectedPlate: v.plate, services });
     setSubmitting(false);
     if (ok) {
       // Save after the booking, like BookingScreen: saving first would make the demo
@@ -231,8 +298,9 @@ export function BookingScreenV2({ shopId }) {
   const summaryLines = (
     <>
       {selected.map((s) => (
-        <Line key={s.id} label={nameOf(s)} value={formatVnd(s.price)} />
+        <Line key={s.id} label={nameOf(s)} value={svcPriceLabel(s)} />
       ))}
+      {menu && oil ? <Line label="Preferred oil" value={oil} /> : null}
       {discount ? <Line label={t("discount")} value={`-${formatVnd(discount)}`} green /> : null}
       {coupon ? <Line label={`${t("couponDiscount")} · ${promo?.code ?? ""}`} value={`-${formatVnd(coupon)}`} green /> : null}
       {redeeming ? <Line label={t("freeWashApplied")} value={`-${formatVnd(freeWash)}`} green /> : null}
@@ -299,55 +367,77 @@ export function BookingScreenV2({ shopId }) {
             </div>
           ) : null}
 
+          {menu ? (
+            <MenuView
+              menu={menu}
+              tab={tab}
+              setTab={setTab}
+              kind={kind}
+              setKind={applyKind}
+              sel={sel}
+              setSel={applySel}
+              oil={oil}
+              pickOil={pickOil}
+              selectedIds={selectedIds}
+              priceLabel={priceLabel}
+              toggleService={toggleService}
+            />
+          ) : (
+            <>
           {/* Service rows with round + buttons. */}
-          <div className="mb-2 mt-5 text-[13px] font-semibold">Services</div>
-          <div className="grid gap-x-7 sm:grid-cols-2">
-            {services.map((s) => {
-              const on = selectedIds.includes(s.id);
-              const hasDetails = Boolean(s.description || s.imageUrl || s.videoUrl);
-              return (
-                <div key={s.id} className="flex items-center gap-3 border-b border-[#E7E5E4] px-0.5 py-3">
-                  <div className="min-w-0 flex-1">
-                    <b className="block text-sm font-semibold">{nameOf(s)}</b>
-                    {hasDetails ? (
-                      <button
-                        type="button"
-                        onClick={() => setDetailsService({ ...s, name: nameOf(s) })}
-                        className="text-xs text-[#8A8683] underline-offset-2 hover:underline"
-                      >
-                        {s.description ? s.description.slice(0, 60) + (s.description.length > 60 ? "…" : "") : t("serviceDetails")}
-                      </button>
-                    ) : null}
+            <div className="mb-2 mt-5 text-[13px] font-semibold">Services</div>
+            <div className="grid gap-x-7 sm:grid-cols-2">
+              {services.map((s) => {
+                const on = selectedIds.includes(s.id);
+                const hasDetails = Boolean(s.description || s.imageUrl || s.videoUrl);
+                return (
+                  <div key={s.id} className="flex items-center gap-3 border-b border-[#E7E5E4] px-0.5 py-3">
+                    <div className="min-w-0 flex-1">
+                      <b className="block text-sm font-semibold">{nameOf(s)}</b>
+                      {hasDetails ? (
+                        <button
+                          type="button"
+                          onClick={() => setDetailsService({ ...s, name: nameOf(s) })}
+                          className="text-xs text-[#8A8683] underline-offset-2 hover:underline"
+                        >
+                          {s.description ? s.description.slice(0, 60) + (s.description.length > 60 ? "…" : "") : t("serviceDetails")}
+                        </button>
+                      ) : null}
+                    </div>
+                    <div className="whitespace-nowrap text-right text-[13.5px] font-semibold">{formatVnd(s.price)}</div>
+                    <button
+                      type="button"
+                      onClick={() => toggleService(s.id)}
+                      aria-pressed={on}
+                      aria-label={`${on ? "Remove" : "Add"} ${nameOf(s)}`}
+                      className={cx(
+                        "grid h-9 w-9 shrink-0 place-items-center rounded-full border-[1.5px] border-[#CB422D] text-xl leading-none",
+                        on ? "bg-[#CB422D] text-white" : "text-[#CB422D]"
+                      )}
+                    >
+                      {on ? <Icon name="Check" className="h-4 w-4" /> : "+"}
+                    </button>
                   </div>
-                  <div className="whitespace-nowrap text-right text-[13.5px] font-semibold">{formatVnd(s.price)}</div>
-                  <button
-                    type="button"
-                    onClick={() => toggleService(s.id)}
-                    aria-pressed={on}
-                    aria-label={`${on ? "Remove" : "Add"} ${nameOf(s)}`}
-                    className={cx(
-                      "grid h-9 w-9 shrink-0 place-items-center rounded-full border-[1.5px] border-[#CB422D] text-xl leading-none",
-                      on ? "bg-[#CB422D] text-white" : "text-[#CB422D]"
-                    )}
-                  >
-                    {on ? <Icon name="Check" className="h-4 w-4" /> : "+"}
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-          <p className="mt-4 text-[11.5px] text-[#8A8683]">Prices are set by the shop. Membership and promo discounts are applied at payment.</p>
+                );
+              })}
+            </div>
+            <p className="mt-4 text-[11.5px] text-[#8A8683]">Prices are set by the shop. Membership and promo discounts are applied at payment.</p>
+            </>
+          )}
         </div>
 
         {/* Desktop: sticky "Your booking" summary. */}
         <aside className="sticky top-6 hidden lg:block">
           <div className="rounded-[18px] border border-[#E7E5E4] bg-white p-4">
             <b className="text-base">Your booking</b>
-            <div className="text-xs text-[#8A8683]">{shop.name}</div>
+            <div className="text-xs text-[#8A8683]">
+              {shop.name}
+              {n && vehicleLabel ? ` · ${vehicleLabel}` : ""}
+            </div>
             {n ? (
               <Summary>
                 {summaryLines}
-                <Line label="Estimate" value={formatVnd(charge)} total />
+                <Line label="Estimate" value={estimate} total />
               </Summary>
             ) : (
               <div className="my-2.5 rounded-[14px] bg-[#F1F1F2] p-4 text-[13px] text-[#8A8683]">Tap + to add services.</div>
@@ -366,7 +456,7 @@ export function BookingScreenV2({ shopId }) {
             <b className="block truncate">
               {n} service{n > 1 ? "s" : ""} · {shop.name}
             </b>
-            <div className="text-[12.5px] opacity-85">{formatVnd(charge)}</div>
+            <div className="text-[12.5px] opacity-85">{estimate}</div>
           </div>
           <button type="button" onClick={openSheet} className="min-h-[42px] shrink-0 rounded-full bg-[#CB422D] px-[18px] font-semibold">
             Book
@@ -393,10 +483,13 @@ export function BookingScreenV2({ shopId }) {
             {step === 0 ? (
               <>
                 <h3 className="m-0 text-lg font-semibold">Your services</h3>
-                <div className="mb-2.5 text-xs text-[#8A8683]">{shop.name}</div>
+                <div className="mb-2.5 text-xs text-[#8A8683]">
+                  {shop.name}
+                  {vehicleLabel ? ` · ${vehicleLabel}` : ""}
+                </div>
                 <Summary>
                   {summaryLines}
-                  <Line label="Estimate" value={formatVnd(charge)} total />
+                  <Line label="Estimate" value={estimate} total />
                 </Summary>
                 <Field label={`${t("vehicleModel")} *`}>
                   <CarModelPicker value={vehicleForm.model} onSelect={(model) => setVehicleForm((f) => ({ ...f, model }))} t={t} placeholder={t("searchCarModel")} />
@@ -519,8 +612,13 @@ export function BookingScreenV2({ shopId }) {
                   )
                 ) : null}
                 <Summary>
-                  <Line label="To pay" value={formatVnd(charge)} total noBorder />
+                  <Line label="To pay now" value={formatVnd(charge)} total noBorder />
                 </Summary>
+                {rangeExtra || hasAsk ? (
+                  <p className="text-xs text-[#8A8683]">
+                    Price ranges and &quot;Ask shop&quot; services are finalised by the shop; you pay the starting price now.
+                  </p>
+                ) : null}
               </>
             ) : null}
 
@@ -644,5 +742,215 @@ function Opt({ on, onClick, title, sub }) {
         <span className="text-xs text-[#8A8683]">{sub}</span>
       </span>
     </button>
+  );
+}
+
+const chipCls = (on) =>
+  cx(
+    "inline-flex min-h-10 flex-none items-center gap-1.5 rounded-full border px-3.5 py-2 text-[13.5px] font-semibold",
+    on ? "border-[#CB422D] bg-[#FCEDEA] text-[#CB422D]" : "border-[#E7E5E4] bg-white"
+  );
+
+function Chips({ options, value, onChange }) {
+  return (
+    <div className="flex flex-wrap gap-2">
+      {options.map((label, i) => (
+        <button key={label} type="button" className={chipCls(i === value)} aria-pressed={i === value} onClick={() => onChange(i)}>
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+const Label = ({ children }) => <div className="mb-2 mt-3 text-[13px] font-semibold">{children}</div>;
+
+// One service row: name (+ English sub-line), price, round add button. `best`
+// renders the highlighted "Best value" row.
+function ServiceRow({ title, sub, price, on, onToggle, best }) {
+  return (
+    <div
+      className={cx(
+        "flex items-center gap-3 px-0.5 py-3",
+        best ? "my-1 rounded-xl border-0 bg-[#CB422D] px-2.5 text-white shadow-[0_4px_14px_rgba(203,66,45,.28)]" : "border-b border-[#E7E5E4]"
+      )}
+    >
+      <div className="min-w-0 flex-1">
+        <b className="block text-sm font-semibold">
+          {title}
+          {best ? (
+            <span className="ml-1.5 inline-block rounded-full bg-white px-[7px] py-px align-middle text-[10px] font-bold tracking-wide text-[#CB422D]">
+              BEST VALUE
+            </span>
+          ) : null}
+        </b>
+        {sub ? <span className={cx("text-xs", best ? "text-white/85" : "text-[#8A8683]")}>{sub}</span> : null}
+      </div>
+      <div className="whitespace-nowrap text-right text-[13.5px] font-semibold">{price}</div>
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-pressed={on}
+        aria-label={`${on ? "Remove" : "Add"} ${title}`}
+        className={cx(
+          "grid h-9 w-9 shrink-0 place-items-center rounded-full border-[1.5px] text-xl leading-none",
+          best
+            ? on ? "border-white bg-white text-[#CB422D]" : "border-white text-white"
+            : on ? "border-[#CB422D] bg-[#CB422D] text-white" : "border-[#CB422D] text-[#CB422D]"
+        )}
+      >
+        {on ? <Icon name="Check" className="h-4 w-4" /> : "+"}
+      </button>
+    </div>
+  );
+}
+
+// The full shop menu from src/data/shopMenus.js: tabs, vehicle / size / origin
+// choices, service sections and products.
+function MenuView({ menu, tab, setTab, kind, setKind, sel, setSel, oil, pickOil, selectedIds, priceLabel, toggleService }) {
+  const current = menu.tabs.find((x) => x.id === tab) ?? menu.tabs[0];
+  const vehicleKinds = Object.keys(menu.vehicles);
+  const rows = (sections) => (
+    <div className="grid gap-x-7 sm:grid-cols-2">
+      {sections.flatMap((sec) =>
+        sec.items.map((item) => {
+          const it = { ...item, vehicle: sec.vehicle };
+          const vid = variantId(it, sel);
+          return (
+            <ServiceRow
+              key={item.id}
+              title={item.vn}
+              sub={item.en}
+              price={priceLabel(itemPrice(it, sel))}
+              best={item.best}
+              on={selectedIds.includes(vid)}
+              onToggle={() => toggleService(vid)}
+            />
+          );
+        })
+      )}
+    </div>
+  );
+
+  return (
+    <>
+      <div className="mb-1 mt-4 flex max-w-[520px] gap-1 rounded-[14px] bg-[#F1F1F2] p-1">
+        {menu.tabs.map((x) => (
+          <button
+            key={x.id}
+            type="button"
+            onClick={() => setTab(x.id)}
+            className={cx(
+              "min-h-11 flex-1 rounded-[11px] px-0.5 py-2 text-[13.5px] font-semibold",
+              x.id === current.id ? "bg-white text-[#241F1E] shadow-[0_1px_3px_rgba(0,0,0,.12)]" : "text-[#8A8683]"
+            )}
+          >
+            {x.label}
+          </button>
+        ))}
+      </div>
+
+      {current.sections && !current.carOnly ? (
+        <>
+          <Label>Vehicle</Label>
+          <Chips options={vehicleKinds.map((v) => menu.vehicles[v].label)} value={vehicleKinds.indexOf(kind)} onChange={(i) => setKind(vehicleKinds[i])} />
+          <Label>{kind === "car" ? "Size" : "Type"}</Label>
+          <Chips
+            options={menu.vehicles[kind].sizes}
+            value={sel.size[kind]}
+            onChange={(i) => setSel({ ...sel, size: { ...sel.size, [kind]: i } })}
+          />
+          {current.sections
+            .filter((sec) => sec.vehicle === kind)
+            .map((sec) => (
+              <div key={sec.title}>
+                <Label>{sec.title}</Label>
+                {rows([sec])}
+              </div>
+            ))}
+        </>
+      ) : null}
+
+      {current.carOnly ? (
+        kind !== "car" ? (
+          <div className="mt-3 rounded-[14px] bg-[#F1F1F2] p-4 text-[13px] text-[#8A8683]">
+            {current.label} services are for cars only.{" "}
+            <button type="button" className="font-semibold text-[#CB422D]" onClick={() => setKind("car")}>
+              Switch to car
+            </button>
+          </div>
+        ) : (
+          <>
+            <Label>Car origin</Label>
+            <Chips options={menu.origins} value={sel.origin} onChange={(i) => setSel({ ...sel, origin: i })} />
+            {current.sections.map((sec) => (
+              <div key={sec.title}>
+                <Label>{sec.title}</Label>
+                {rows([sec])}
+              </div>
+            ))}
+            {current.note ? <p className="mx-0.5 my-2.5 text-xs text-[#8A8683]">{current.note}</p> : null}
+          </>
+        )
+      ) : null}
+
+      {current.products ? (
+        <>
+          <Label>{current.products.title}</Label>
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-2.5">
+            {current.products.items.map((pr) => {
+              const on = oil === pr.name;
+              return (
+                <div key={pr.name} className="flex flex-col gap-1 rounded-2xl border border-[#E7E5E4] bg-white p-3">
+                  <ProductImage product={pr} />
+                  <b className="text-[13px] leading-snug">{pr.name}</b>
+                  <span className="text-xs text-[#8A8683]">{pr.kind} · Price on request</span>
+                  <button
+                    type="button"
+                    onClick={() => pickOil(pr.name)}
+                    aria-pressed={on}
+                    className={cx(
+                      "mt-auto min-h-10 rounded-[10px] border p-2 text-[12.5px] font-semibold",
+                      on ? "border-[#1F63B8] bg-[#1F63B8] text-white" : "border-[#E7E5E4]"
+                    )}
+                  >
+                    {on ? "✓ Selected" : "Use for my oil change"}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+          {current.products.note ? <p className="mx-0.5 my-2.5 text-xs text-[#8A8683]">{current.products.note}</p> : null}
+          {(current.products.empty ?? []).map((e) => (
+            <div key={e.title}>
+              <Label>{e.title}</Label>
+              <div className="rounded-[14px] bg-[#F1F1F2] p-4 text-[13px] text-[#8A8683]">{e.text}</div>
+            </div>
+          ))}
+        </>
+      ) : null}
+
+      {menu.source ? <p className="mt-4 text-[11.5px] text-[#8A8683]">{menu.source}</p> : null}
+    </>
+  );
+}
+
+// Product photo with a coloured name tile as fallback when the image fails.
+function ProductImage({ product }) {
+  const [failed, setFailed] = useState(false);
+  if (!product.img || failed) {
+    return (
+      <div
+        className="grid h-[50px] place-items-center rounded-[10px] p-1 text-center text-[12.5px] font-bold text-white"
+        style={{ background: product.color }}
+      >
+        {product.name.split(" ").slice(0, 2).join(" ")}
+      </div>
+    );
+  }
+  return (
+    <div className="flex h-[120px] items-center justify-center overflow-hidden rounded-[10px] bg-white p-1.5">
+      <img src={product.img} alt={product.name} loading="lazy" onError={() => setFailed(true)} className="h-full w-full object-contain" />
+    </div>
   );
 }

@@ -554,16 +554,19 @@ export function AppProvider({ children }) {
         let ok = false;
         setState((prev) => {
           const ids = serviceIdsArg ?? prev.selectedServices;
-          const subtotal = getSubtotal(ids);
+          // opts.services: the shop's own priced services (e.g. a shop menu's
+          // size / origin variants); defaults to the global catalogue.
+          const priceList = opts.services;
+          const subtotal = getSubtotal(ids, priceList);
           if (subtotal <= 0) return prev;
           const standardId = getCurrentShop(shopId)?.standardServiceId || "exterior";
           // The free-wash voucher only engages when the shop's standard car wash is
           // in the cart, and it covers ONLY that wash — extras are still charged.
           const redeeming = Boolean(prev.pendingVoucher && prev.voucher && ids.includes(standardId));
-          const membershipDiscount = getDiscount(prev.selectedPlan, ids);
+          const membershipDiscount = getDiscount(prev.selectedPlan, ids, priceList);
           const couponDiscount = redeeming ? 0 : getCouponDiscount(prev.promo, subtotal, membershipDiscount);
           const baseTotal = Math.max(0, subtotal - membershipDiscount - couponDiscount);
-          const freeWashAmount = redeeming ? getSubtotal([standardId]) : 0;
+          const freeWashAmount = redeeming ? getSubtotal([standardId], priceList) : 0;
           const charge = Math.max(0, baseTotal - freeWashAmount);
           if (charge > prev.funds) return prev;
           ok = true;
