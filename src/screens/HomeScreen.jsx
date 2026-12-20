@@ -56,9 +56,9 @@ export function HomeScreen() {
     // booking's shop (fall back to browse when there's no history).
     onBook: () => router.push("/explore"),
     // Rebook a specific past booking's shop (Previous Booking card).
-    onRebookShop: (shopId) => router.push(shopId ? `/shops/${shopId}/book` : "/explore"),
+    onRebookShop: (shopId) => router.push(shopId ? `/shops/${shopId}/book-v2` : "/explore"),
     // Book a specific shop directly (Quick Actions "closest bookable" CTA).
-    onBookShop: (shopId) => router.push(`/shops/${shopId}/book`),
+    onBookShop: (shopId) => router.push(`/shops/${shopId}/book-v2`),
     onBookings: () => router.push("/bookings"),
     onPlans: () => router.push("/plans"),
     onTopUp: () => router.push("/topup")

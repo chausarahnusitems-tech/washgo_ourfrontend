@@ -1,3 +1,5 @@
+import { menuConfigFor, menuServices } from "./shopMenus.js";
+
 // Membership tiers. These no longer grant wallet funds — the cash wallet is
 // topped up separately. Membership unlocks perks and a checkout discount.
 export const plans = [
@@ -61,6 +63,29 @@ export const shops = [
     promo: false,
     lat: 10.7898,
     lng: 106.7218
+  },
+  // Demo copy of the T-Drive partner shop, with its full service menu (sizes,
+  // repairs, products) from src/data/shopMenus.js for the new booking page.
+  {
+    id: "t-drive",
+    name: "T-Drive Detailing & Autoparts",
+    district: "Thủ Đức",
+    address: "23-25-27 Đường 62, Bình Trưng Đông, Thủ Đức, Hồ Chí Minh",
+    distance: "5.1 km",
+    rating: "4.4",
+    reviews: "33",
+    starting: 25000,
+    wait: "15 min",
+    services: [],
+    customServices: menuServices(menuConfigFor({ id: "t-drive" })),
+    standardServiceId: "rx.car1",
+    phone: "033 557 0733",
+    imagePosition: "object-[50%_center]",
+    open: true,
+    hours: "08:00 - 18:00",
+    promo: true,
+    lat: 10.7916775,
+    lng: 106.7763732
   }
 ];
 
