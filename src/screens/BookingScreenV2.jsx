@@ -143,8 +143,9 @@ export function BookingScreenV2({ shopId }) {
   const customs = (shop.customServices ?? []).map((c) => ({
     ...c, description: c.description ?? null, imageUrl: c.imageUrl ?? null, videoUrl: c.videoUrl ?? null
   }));
+  // Menu services carry their range / "Ask shop" info (menu.meta).
   const services = menu
-    ? customs
+    ? customs.filter((c) => menu.meta[c.id]).map((c) => ({ ...c, ...menu.meta[c.id] }))
     : [...(own.length ? own : all.filter((s) => STANDARD.includes(s.id))).map((s) => ({ ...s, ...(details[s.id] ?? {}) })), ...customs];
   const nameOf = (s) => s.name ?? t(s.id);
   const selectedIds = state.selectedServices.filter((id) => services.some((s) => s.id === id));
@@ -175,7 +176,8 @@ export function BookingScreenV2({ shopId }) {
   const rangeExtra = selected.reduce((sum, s) => sum + (s.range ? s.range[1] - s.range[0] : 0), 0);
   const hasAsk = selected.some((s) => s.ask);
   const estimate = `${rangeExtra ? `${kVnd(charge)} – ${kVnd(charge + rangeExtra)}` : kVnd(charge)}${hasAsk ? " + quote" : ""}`;
-  const selectedMenuItems = items.filter((it) => selectedIds.some((id) => id === it.id || id.startsWith(`${it.id}.`)));
+  const itemOf = (id) => items.find((x) => x.id === menu?.meta[id]?.item);
+  const selectedMenuItems = selectedIds.map(itemOf).filter(Boolean);
   const vehicleLabel = menu
     ? [
         menu.vehicles[kind].label,
@@ -187,8 +189,8 @@ export function BookingScreenV2({ shopId }) {
   // Swap every selected item to its variant under a new size / origin.
   const applySel = (nextSel) => {
     for (const it of items) {
-      const from = variantId(it, sel);
-      const to = variantId(it, nextSel);
+      const from = menu.ids[variantId(it, sel)];
+      const to = menu.ids[variantId(it, nextSel)];
       if (from !== to && selectedIds.includes(from)) {
         toggleService(from);
         toggleService(to);
@@ -199,7 +201,7 @@ export function BookingScreenV2({ shopId }) {
   // Switching Car / Motorbike drops the other vehicle's services.
   const applyKind = (k) => {
     for (const id of selectedIds) {
-      const it = items.find((x) => id === x.id || id.startsWith(`${x.id}.`));
+      const it = itemOf(id);
       if (it && it.vehicle !== k) toggleService(id);
     }
     if (k === "bike") setOil("");
@@ -212,7 +214,7 @@ export function BookingScreenV2({ shopId }) {
     const addItem = items.find((x) => x.id === addId);
     if (next && addItem) {
       if (kind !== "car") applyKind("car");
-      const vid = variantId(addItem, sel);
+      const vid = menu.ids[variantId(addItem, sel)];
       if (!selectedIds.includes(vid)) toggleService(vid);
     }
   };
@@ -815,13 +817,13 @@ function MenuView({ menu, tab, setTab, kind, setKind, sel, setSel, oil, pickOil,
       {sections.flatMap((sec) =>
         sec.items.map((item) => {
           const it = { ...item, vehicle: sec.vehicle };
-          const vid = variantId(it, sel);
+          const vid = menu.ids[variantId(it, sel)];
           return (
             <ServiceRow
               key={item.id}
               title={item.vn}
               sub={item.en}
-              price={priceLabel(itemPrice(it, sel))}
+              price={priceLabel(itemPrice(it, sel, menu))}
               best={item.best}
               on={selectedIds.includes(vid)}
               onToggle={() => toggleService(vid)}
