@@ -13,9 +13,13 @@
 //   f: n           one fixed price
 //   ask: true      price set by the shop ("Ask shop")
 //
-// Every concrete price (item + size / origin) becomes its own bookable service
-// (see menuServices). The menu only shows for a shop that actually has those
-// services, so it never offers something the shop can't take a booking for.
+// Every concrete price (item + size / origin) is its own bookable service in the
+// database (shop_custom_services), found BY NAME: "Rửa xe · 5-seater",
+// "Thay nhớt, kiểm tra & reset oil light · Asian", or just the Vietnamese name for
+// fixed / range / ask items (see menuServices for the exact names). The price
+// shown and charged is the database price; the numbers below are the defaults
+// used for the demo and to create those services. The menu only shows for a shop
+// that has ALL of them, so it never offers something it can't book.
 // =============================================================================
 
 const TDRIVE = {
@@ -168,10 +172,15 @@ export function variantId(item, sel) {
   return item.id;
 }
 
-/** Price info for an item at the current selection, in VND. */
-export function itemPrice(item, sel) {
+/**
+ * Price info for an item at the current selection, in VND. With a resolved
+ * menu (from shopMenu) the database price is used; a range keeps its upper bound.
+ */
+export function itemPrice(item, sel, menu) {
   if (item.ask) return { lo: 0, hi: 0, ask: true };
-  if (item.r) return { lo: k(item.r[0]), hi: k(item.r[1]) };
+  const db = menu?.prices?.[variantId(item, sel)];
+  if (item.r) return { lo: db ?? k(item.r[0]), hi: Math.max(db ?? 0, k(item.r[1])) };
+  if (db != null) return { lo: db, hi: db };
   if (item.f != null) return { lo: k(item.f), hi: k(item.f) };
   const v = item.p ? item.p[sel.size[item.vehicle]] : item.o[sel.origin];
   return { lo: k(v), hi: k(v) };
@@ -204,14 +213,34 @@ export function menuServices(menu) {
   return out;
 }
 
+const nameKey = (s) => String(s ?? "").normalize("NFC").replace(/\s+/g, " ").trim().toLowerCase();
+
 /**
- * The menu to show for a shop, or null. Only returned when the shop actually
- * offers every concrete service of the menu (customServices with those ids),
- * so a selection can always be booked.
+ * The menu to show for a shop, or null. Each concrete service of the menu is
+ * matched by name to one of the shop's own services (customServices); the menu
+ * is only returned when ALL of them exist, so every selection can be booked.
+ * The result adds:
+ *   ids[key]    → the shop service id to book   (key = variantId, e.g. "rx.car1")
+ *   prices[key] → its price in VND (what is charged)
+ *   meta[id]    → { item, range?, ask? } for a shop service id
  */
 export function shopMenu(shop) {
   const menu = menuConfigFor(shop);
   if (!menu) return null;
-  const have = new Set((shop.customServices ?? []).map((c) => c.id));
-  return menuServices(menu).every((s) => have.has(s.id)) ? menu : null;
+  const rows = new Map((shop.customServices ?? []).map((c) => [nameKey(c.name), c]));
+  const ids = {};
+  const prices = {};
+  const meta = {};
+  for (const v of menuServices(menu)) {
+    const row = rows.get(nameKey(v.name));
+    if (!row) return null;
+    ids[v.id] = row.id;
+    prices[v.id] = row.price;
+    meta[row.id] = {
+      item: v.menuItem,
+      ...(v.range ? { range: [row.price, Math.max(row.price, v.range[1])] } : {}),
+      ...(v.ask ? { ask: true } : {})
+    };
+  }
+  return { ...menu, ids, prices, meta };
 }
