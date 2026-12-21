@@ -24,6 +24,9 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   // null | "loading" | "check-email" | "reset-sent" | "exists" | error string
   const [status, setStatus] = useState(null);
+  // Signed in as a guest (anonymous sign-in, used to book without an account).
+  // Signing up then UPGRADES that same account, so the guest's bookings stay.
+  const [guest, setGuest] = useState(false);
 
   const isSignup = mode === "signup";
   const isReset = mode === "reset";
@@ -50,6 +53,7 @@ export default function LoginPage() {
     // ?mode=signup opens straight on the Sign up tab (e.g. "Create account"
     // from the booking flow).
     if (params.get("mode") === "signup") setMode("signup");
+    supabase?.auth.getUser().then(({ data }) => setGuest(Boolean(data?.user?.is_anonymous)));
     if (params.get("error") === "auth") {
       setStatus(
         "Sign-in link was invalid or expired. Please try again — if you signed up on another device, open the confirmation link there."
@@ -66,6 +70,18 @@ export default function LoginPage() {
   async function signInWithGoogle() {
     setStatus(null);
     if (!supabase) return setStatus(notConfigured);
+    if (guest && isSignup) {
+      // Attach Google to the guest account (keeps its bookings).
+      const { error } = await supabase.auth.linkIdentity({ provider: "google", options: { redirectTo } });
+      if (error) {
+        setStatus(
+          /already|exists|linked/i.test(error.message)
+            ? "That Google account already has a WASH GO! account. Use Sign in instead (this guest booking stays on this device)."
+            : error.message
+        );
+      }
+      return;
+    }
     const { error } = await supabase.auth.signInWithOAuth({
       provider: "google",
       // prompt=select_account forces Google's account chooser every time, so a
@@ -79,6 +95,24 @@ export default function LoginPage() {
     event.preventDefault();
     if (!supabase) return setStatus(notConfigured);
     setStatus("loading");
+
+    if (isSignup && guest) {
+      // Upgrade the guest account: add the email, confirm it from the inbox,
+      // then choose a password on /auth/set-password. Same account, same bookings.
+      const after = `/auth/set-password?next=${encodeURIComponent(nextPath)}`;
+      const { error } = await supabase.auth.updateUser(
+        { email, data: { full_name: name.trim() } },
+        { emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(after)}` }
+      );
+      if (error) {
+        if (/already|exists|regist/i.test(error.message)) {
+          return setStatus("That email already has an account. Use Sign in instead (this guest booking stays on this device).");
+        }
+        return setStatus(error.message);
+      }
+      await supabase.from("profiles").update({ full_name: name.trim() }).eq("id", (await supabase.auth.getUser()).data.user?.id);
+      return setStatus("check-email");
+    }
 
     if (isSignup) {
       // `data.full_name` lands in user_metadata, which the `handle_new_user`
@@ -153,13 +187,19 @@ export default function LoginPage() {
   const heading = isReset
     ? "Reset your password"
     : isSignup
-      ? "Create your account"
+      ? guest
+        ? "Save your booking"
+        : "Create your account"
       : "Welcome back";
   const subheading = isReset
     ? "We'll email you a link to set a new password."
     : isSignup
-      ? "Sign up to save your tokens, stamps and bookings."
-      : "Sign in to your Washgo account.";
+      ? guest
+        ? "Create your account: your guest bookings move into it, and you get member discounts, stamps and promo codes."
+        : "Sign up to save your tokens, stamps and bookings."
+      : guest
+        ? "Sign in to your Washgo account. Bookings made as a guest stay on this device."
+        : "Sign in to your Washgo account.";
 
   return (
     <section className="grid h-full place-items-center bg-white px-6">
@@ -214,16 +254,25 @@ export default function LoginPage() {
         {status === "check-email" ? (
           <div className="grid gap-3">
             <p className="rounded-2xl bg-wash-50 px-4 py-3 text-sm text-ink">
-              Almost there — check your inbox to confirm <strong>{email}</strong>,
-              then sign in.
+              {guest ? (
+                <>
+                  Almost there — open the link we sent to <strong>{email}</strong>, then choose a
+                  password. Your bookings stay with you.
+                </>
+              ) : (
+                <>
+                  Almost there — check your inbox to confirm <strong>{email}</strong>,
+                  then sign in.
+                </>
+              )}
             </p>
-            <button
+            {guest ? null : <button
               type="button"
               onClick={resendConfirmation}
               className="text-sm font-semibold text-wash-500"
             >
               Didn&apos;t get it? Resend confirmation email
-            </button>
+            </button>}
           </div>
         ) : status === "reset-sent" ? (
           <p className="rounded-2xl bg-wash-50 px-4 py-3 text-sm text-ink">
@@ -264,7 +313,7 @@ export default function LoginPage() {
               placeholder="you@example.com"
               className={inputClass}
             />
-            <input
+            {isSignup && guest ? null : <input
               type="password"
               required
               minLength={6}
@@ -273,7 +322,7 @@ export default function LoginPage() {
               placeholder="Password"
               autoComplete={isSignup ? "new-password" : "current-password"}
               className={inputClass}
-            />
+            />}
             <Button type="submit" className="w-full" disabled={status === "loading"}>
               {status === "loading"
                 ? "Please wait…"

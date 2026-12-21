@@ -27,6 +27,9 @@ export function PaymentSuccessScreen() {
   // confirming; failed -> not completed.
   const [phase, setPhase] = useState("checking");
   const settled = useRef(false);
+  // Guests (booked without an account) stay on this page so they can save the
+  // booking into a real account.
+  const [guest, setGuest] = useState(false);
 
   const onward = () => {
     if (kind === "booking") return "/bookings";
@@ -48,7 +51,13 @@ export function PaymentSuccessScreen() {
       settled.current = true;
       await refreshAccount();
       if (!active) return;
+      const { data: { user } = {} } = await supabase.auth.getUser();
+      if (!active) return;
       setPhase("paid");
+      if (user?.is_anonymous && kind === "booking") {
+        setGuest(true);
+        return;
+      }
       timer = setTimeout(() => router.replace(onward()), 900);
     }
 
@@ -103,8 +112,38 @@ export function PaymentSuccessScreen() {
             <div className="mx-auto grid h-16 w-16 place-items-center rounded-full bg-wash-500 text-white">
               <Icon name="Check" className="h-8 w-8" />
             </div>
-            <h1 className="mt-5 font-display text-2xl font-black">Payment confirmed</h1>
-            <p className="mt-2 text-sm text-neutral-500">Taking you back…</p>
+            <h1 className="mt-5 font-display text-2xl font-black">
+              {guest ? "Booking confirmed" : "Payment confirmed"}
+            </h1>
+            {guest ? (
+              <>
+                <p className="mt-2 text-sm text-neutral-500">
+                  The shop will contact you on your phone number. Your booking is saved on this device.
+                </p>
+                <div className="mt-5 rounded-2xl bg-wash-50 p-4 text-left">
+                  <div className="text-sm font-bold text-ink">Save your booking and save money</div>
+                  <p className="mt-1 text-xs text-neutral-600">
+                    Create a free account to keep this booking on any device and get member discounts,
+                    promo codes and a free wash after every 5.
+                  </p>
+                  <Button
+                    onClick={() => router.push(`/login?mode=signup&next=${encodeURIComponent("/bookings")}`)}
+                    className="mt-3 w-full rounded-full"
+                  >
+                    Create account
+                  </Button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => router.replace("/bookings")}
+                  className="mt-4 text-sm font-semibold text-wash-500"
+                >
+                  View my booking
+                </button>
+              </>
+            ) : (
+              <p className="mt-2 text-sm text-neutral-500">Taking you back…</p>
+            )}
           </>
         ) : null}
 

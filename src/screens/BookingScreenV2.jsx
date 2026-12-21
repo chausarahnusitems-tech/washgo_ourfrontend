@@ -57,7 +57,7 @@ export function BookingScreenV2({ shopId }) {
   const onBack = useBackOr("/explore");
   const supabase = useMemo(() => createClient(), []);
   const {
-    t, state, catalog, mode, auth, requireAuth, promo, applyPromo, clearPromo,
+    t, state, catalog, mode, auth, requireAuth, isGuest, continueAsGuest, promo, applyPromo, clearPromo,
     setDate, setTime, toggleService, setVehicle, confirmBooking
   } = useApp();
 
@@ -69,6 +69,9 @@ export function BookingScreenV2({ shopId }) {
   const [availability, setAvailability] = useState(null);
   const [detailsService, setDetailsService] = useState(null);
   const [vehicleForm, setVehicleForm] = useState({ model: "", plate: "", notes: "" });
+  // Guest checkout contact (saved to the guest's profile; the shop sees it).
+  const [guestForm, setGuestForm] = useState({ name: "", phone: "" });
+  const [guestBusy, setGuestBusy] = useState(false);
   const [promoInput, setPromoInput] = useState("");
   const [promoError, setPromoError] = useState(false);
   // Shop menu selections (only used when the shop has a menu, see shopMenus.js).
@@ -86,6 +89,21 @@ export function BookingScreenV2({ shopId }) {
   useEffect(() => {
     if (!auth.loading && !requireAuth && shop) restoreRef.current?.();
   }, [auth.loading, requireAuth, shop]);
+
+  // Guests pay by VietQR / card only (no wallet), and promo codes need an account.
+  useEffect(() => {
+    if (isGuest && payMethod !== "card") setPayMethod("card");
+  }, [isGuest, payMethod]);
+  useEffect(() => {
+    if (isGuest && promo) clearPromo();
+  }, [isGuest, promo, clearPromo]);
+  // Prefill the guest contact from a returning guest's profile.
+  useEffect(() => {
+    const p = auth.profile;
+    if (p && (p.full_name || p.phone)) {
+      setGuestForm((f) => (f.name || f.phone ? f : { name: p.full_name || "", phone: p.phone || "" }));
+    }
+  }, [auth.profile]);
 
   // Seed the vehicle from the saved profile once.
   useEffect(() => {
@@ -162,9 +180,9 @@ export function BookingScreenV2({ shopId }) {
   const discount = getDiscount(state.selectedPlan, selectedIds, services);
   const total = getTotal(state.selectedPlan, selectedIds, services);
   const standardId = shop.standardServiceId || "exterior";
-  const redeeming = Boolean(state.pendingVoucher && state.voucher && selectedIds.includes(standardId));
+  const redeeming = !isGuest && Boolean(state.pendingVoucher && state.voucher && selectedIds.includes(standardId));
   const freeWash = redeeming ? (selected.find((s) => s.id === standardId)?.price ?? 0) : 0;
-  const coupon = redeeming ? 0 : getCouponDiscount(promo, subtotal, discount);
+  const coupon = redeeming || isGuest ? 0 : getCouponDiscount(promo, subtotal, discount);
   const charge = Math.max(0, total - coupon - freeWash);
   const shortfall = Math.max(0, charge - state.funds);
   const canCard = mode === "backend" && charge > 0 && !redeeming;
@@ -251,8 +269,24 @@ export function BookingScreenV2({ shopId }) {
     setError(null);
     if (step === 0 && !vehicleOk) return setError(t("vehicleRequired"));
     if (step === 1 && (dateClosed || !slotOk)) return setError("Pick an open time slot.");
+    if (step === 2 && isGuest && !canCard) return setError("Free bookings need an account. Please sign in or create one.");
     if (step === 2 && payMethod === "wallet" && shortfall > 0) return setError(t("insufficientBalance"));
     setStep((s) => s + 1);
+  };
+
+  // "Continue as guest": a guest session (no account) + the contact the shop
+  // needs. The sheet stays open and moves on to Payment (VietQR / card).
+  const onContinueAsGuest = async () => {
+    setError(null);
+    const name = guestForm.name.trim();
+    const phone = guestForm.phone.replace(/[\s.-]/g, "");
+    if (!name) return setError("Please enter your name.");
+    if (!/^(\+?84|0)\d{9,10}$/.test(phone)) return setError("Please enter a valid phone number.");
+    setGuestBusy(true);
+    const err = await continueAsGuest({ name, phone });
+    setGuestBusy(false);
+    if (err) return setError(err);
+    setPayMethod("card");
   };
 
   // Guests: save the booking, then sign in / sign up and come back here.
@@ -634,9 +668,6 @@ export function BookingScreenV2({ shopId }) {
             {step === 2 && requireAuth ? (
               <>
                 <h3 className="m-0 mb-1 text-lg font-semibold">Almost done</h3>
-                <p className="mb-3 mt-0 text-[13px] text-[#8A8683]">
-                  Sign in or create a free account to pay and confirm. Your booking is kept while you do.
-                </p>
                 <Summary>
                   <Line label="Shop" value={shop.name} />
                   <Line label="Time" value={whenLabel} />
@@ -644,16 +675,56 @@ export function BookingScreenV2({ shopId }) {
                   {summaryLines}
                   <Line label="Estimate" value={estimate} total />
                 </Summary>
-                <button type="button" onClick={() => goSignIn(true)} className="mt-1 w-full text-center text-[13px] font-semibold text-[#CB422D]">
-                  New to WASH GO!? Create an account →
-                </button>
+
+                <div className="mt-1 rounded-[14px] border border-[#E7E5E4] p-3.5">
+                  <div className="text-sm font-semibold">Book as a guest</div>
+                  <p className="mb-1 mt-0.5 text-xs text-[#8A8683]">
+                    No account needed. Pay the normal price by VietQR; the shop contacts you on this number.
+                  </p>
+                  <Field label="Your name *">
+                    <input
+                      value={guestForm.name}
+                      onChange={(e) => setGuestForm({ ...guestForm, name: e.target.value })}
+                      placeholder="Nguyễn Văn A"
+                      autoComplete="name"
+                      className={inputCls}
+                    />
+                  </Field>
+                  <Field label="Phone number *">
+                    <input
+                      value={guestForm.phone}
+                      onChange={(e) => setGuestForm({ ...guestForm, phone: e.target.value })}
+                      placeholder="0901 234 567"
+                      inputMode="tel"
+                      autoComplete="tel"
+                      className={inputCls}
+                    />
+                  </Field>
+                </div>
+
+                <div className="mt-2.5 rounded-[14px] bg-[#FCEDEA] p-3.5 text-[13px]">
+                  <div className="font-semibold text-[#CB422D]">Have an account? Save more</div>
+                  <p className="mb-2 mt-0.5 text-xs text-[#241F1E]">
+                    Member discounts, free washes (wash 5, get 1 free), promo codes and wallet payment.
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" className={cx(pill, "bg-white text-[#CB422D]")} onClick={() => goSignIn(false)}>
+                      Sign in
+                    </button>
+                    <button type="button" className={cx(pill, "bg-white text-[#CB422D]")} onClick={() => goSignIn(true)}>
+                      Create account
+                    </button>
+                  </div>
+                </div>
               </>
             ) : null}
 
             {step === 2 && !requireAuth ? (
               <>
                 <h3 className="m-0 mb-3 text-lg font-semibold">Payment</h3>
-                <Opt on={payMethod === "wallet"} onClick={() => setPayMethod("wallet")} title="WASH GO! wallet" sub={`Balance ${formatVnd(state.funds)}`} />
+                {isGuest ? null : (
+                  <Opt on={payMethod === "wallet"} onClick={() => setPayMethod("wallet")} title="WASH GO! wallet" sub={`Balance ${formatVnd(state.funds)}`} />
+                )}
                 {canCard ? (
                   <Opt on={payMethod === "card"} onClick={() => setPayMethod("card")} title={t("payByCard")} sub={t("securedByPayos")} />
                 ) : null}
@@ -666,7 +737,15 @@ export function BookingScreenV2({ shopId }) {
                     {t("insufficientBalance")} · {t("shortBy")} {formatVnd(shortfall)} — {t("topUpToBook")} →
                   </button>
                 ) : null}
-                {!redeeming ? (
+                {isGuest ? (
+                  <p className="m-0 rounded-xl bg-[#F1F1F2] px-3 py-2.5 text-xs text-[#8A8683]">
+                    Booking as a guest at the normal price.{" "}
+                    <button type="button" className="font-semibold text-[#CB422D]" onClick={() => goSignIn(true)}>
+                      Create an account
+                    </button>{" "}
+                    for member discounts, promo codes and free washes.
+                  </p>
+                ) : !redeeming ? (
                   promo ? (
                     <div className="flex items-center justify-between rounded-xl bg-[#DCFCE7] px-3 py-2 text-sm font-semibold text-[#16A34A]">
                       <span>{promo.code} · {t("codeApplied")}</span>
@@ -736,8 +815,8 @@ export function BookingScreenV2({ shopId }) {
                     {step === 0 ? "Close" : "Back"}
                   </button>
                   {step === 2 && requireAuth ? (
-                    <button type="button" className={primaryBtn} onClick={() => goSignIn(false)}>
-                      Sign in to continue
+                    <button type="button" className={primaryBtn} onClick={onContinueAsGuest} disabled={guestBusy}>
+                      {guestBusy ? "…" : "Continue as guest"}
                     </button>
                   ) : step < 3 ? (
                     <button type="button" className={primaryBtn} onClick={next}>
