@@ -72,12 +72,7 @@ export function BookingScreenV2({ shopId }) {
 
   const shop = (catalog.shops ?? []).find((s) => s.id === shopId) ?? null;
 
-  // Same sign-in gate as the current booking screen.
-  useEffect(() => {
-    if (!auth.loading && requireAuth) {
-      router.replace(`/login?next=${encodeURIComponent(`/shops/${shopId}/book-v2`)}`);
-    }
-  }, [auth.loading, requireAuth, router, shopId]);
+  // Anyone can browse the services; signing in is only needed to book (openSheet).
 
   // Seed the vehicle from the saved profile once.
   useEffect(() => {
@@ -122,8 +117,8 @@ export function BookingScreenV2({ shopId }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [sheetOpen, step]);
 
-  if (!shop || shop.listingType === "directory" || (!auth.loading && requireAuth)) {
-    const msg = !shop ? t("shopNotFound") : shop.listingType === "directory" ? t("notBookable") : t("signInToBook");
+  if (!shop || shop.listingType === "directory") {
+    const msg = !shop ? t("shopNotFound") : t("notBookable");
     return (
       <Frame>
         <BackLink onClick={onBack} />
@@ -227,6 +222,10 @@ export function BookingScreenV2({ shopId }) {
 
   const openSheet = () => {
     if (!n) return;
+    if (requireAuth) {
+      router.push(`/login?next=${encodeURIComponent(`/shops/${shopId}/book-v2`)}`);
+      return;
+    }
     setError(null);
     setStep(0);
     setPayMethod(shortfall > 0 && canCard ? "card" : "wallet");
