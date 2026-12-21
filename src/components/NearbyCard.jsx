@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { images } from "../assets.js";
+import { LOGO_IMG, shopLogo } from "../data/shopBrands.js";
 import { services as serviceCatalog } from "../data/catalog.js";
 import { cx } from "../lib/cx.js";
 import { formatVnd } from "../lib/booking.js";
@@ -33,9 +34,9 @@ export function NearbyCard({ shop, t, onSelect }) {
     >
       <div className="relative h-32 w-full overflow-hidden bg-neutral-100">
         <img
-          src={shop.imageUrl || images.hero}
+          src={shopLogo(shop) || shop.imageUrl || images.hero}
           alt={`${shop.name} ${t("washBayAlt")}`}
-          className={`h-full w-full object-cover ${shop.imageUrl ? "object-center" : shop.imagePosition}`}
+          className={`h-full w-full object-cover ${shop.imageUrl ? "object-center" : shop.imagePosition}${shopLogo(shop) ? ` ${LOGO_IMG}` : ""}`}
         />
       </div>
       <div className="flex min-w-0 flex-1 flex-col gap-1 p-3">

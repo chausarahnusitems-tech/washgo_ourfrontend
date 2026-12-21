@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { images } from "../assets.js";
+import { LOGO_IMG, shopLogo } from "../data/shopBrands.js";
 import { cx } from "../lib/cx.js";
 import { formatVnd } from "../lib/booking.js";
 import { computeHoursModel } from "../lib/hours.js";
@@ -57,9 +58,9 @@ export function ShopCard({ shop, t, onSelect, active = false }) {
     >
       <div className="relative h-[84px] overflow-hidden rounded-xl bg-neutral-100">
         <img
-          src={shop.imageUrl || images.hero}
+          src={shopLogo(shop) || shop.imageUrl || images.hero}
           alt={`${shop.name} ${t("washBayAlt")}`}
-          className={`h-full w-full object-cover ${shop.imageUrl ? "object-center" : shop.imagePosition}`}
+          className={`h-full w-full object-cover ${shop.imageUrl ? "object-center" : shop.imagePosition}${shopLogo(shop) ? ` ${LOGO_IMG}` : ""}`}
         />
         {shop.promo ? (
           <span className="absolute -bottom-1 -right-1 rounded-full bg-wash-500 px-2 py-1 text-[0.56rem] font-black text-white">

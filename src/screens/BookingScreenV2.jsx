@@ -33,6 +33,7 @@ import { CarModelPicker } from "../components/booking/CarModelPicker.jsx";
 import { ServiceDetailsView } from "../components/ServiceDetailsView.jsx";
 import { OfferBadge, OfferBox } from "../components/ShopOffer.jsx";
 import { itemPrice, menuItems, shopMenu, variantId } from "../data/shopMenus.js";
+import { shopLogo } from "../data/shopBrands.js";
 
 // Reference palette (WASH GO! brand sheet): red #CB422D, ink #241F1E, mist #F1F1F2.
 const FONT_HREF = "https://fonts.googleapis.com/css2?family=Anton&family=Poppins:wght@400;500;600;700&display=swap";
@@ -317,7 +318,9 @@ export function BookingScreenV2({ shopId }) {
           {/* Shop header card, offer box on the right on wider screens. */}
           <div className="rounded-[22px] border border-[#E7E5E4] bg-white p-5 md:grid md:grid-cols-[minmax(0,1fr)_minmax(240px,320px)] md:items-center md:gap-x-6">
             <div className="min-w-0">
-              {shop.imageUrl ? (
+              {shopLogo(shop) ? (
+                <img src={shopLogo(shop)} alt={shop.name} className="mb-2.5 block w-[200px] max-w-full" />
+              ) : shop.imageUrl ? (
                 <img src={shop.imageUrl} alt="" className="mb-3 h-20 w-32 rounded-xl object-cover" />
               ) : null}
               <h1 className="m-0 flex flex-wrap items-center gap-2 text-[clamp(20px,2.4vw,28px)] font-semibold leading-tight">
