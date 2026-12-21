@@ -47,6 +47,9 @@ export default function LoginPage() {
   // block below since it isn't one of the reserved status values.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
+    // ?mode=signup opens straight on the Sign up tab (e.g. "Create account"
+    // from the booking flow).
+    if (params.get("mode") === "signup") setMode("signup");
     if (params.get("error") === "auth") {
       setStatus(
         "Sign-in link was invalid or expired. Please try again — if you signed up on another device, open the confirmation link there."

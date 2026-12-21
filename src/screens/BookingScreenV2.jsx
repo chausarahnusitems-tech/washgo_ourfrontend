@@ -6,7 +6,7 @@
 // BookingScreen so it can be reviewed without changing the live flow. It uses
 // the same booking logic (AppContext.confirmBooking / startCheckout).
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { times } from "../data/catalog.js";
 import {
@@ -46,6 +46,12 @@ const primaryBtn =
   "min-h-12 flex-1 rounded-[14px] bg-[#CB422D] px-4 font-semibold text-white disabled:cursor-not-allowed disabled:bg-[#8A8683]";
 const ghostBtn = "min-h-12 flex-[.6] rounded-[14px] bg-[#F1F1F2] px-4 font-semibold text-[#241F1E]";
 
+// A guest's booking in progress, kept in the browser while they sign in or sign
+// up (which reloads the page, or leaves the site for Google) so they come back
+// to the same booking at the Payment step.
+const DRAFT_KEY = "washgo.bookingDraft";
+const DRAFT_MAX_AGE = 60 * 60 * 1000; // 1 hour
+
 export function BookingScreenV2({ shopId }) {
   const router = useRouter();
   const onBack = useBackOr("/explore");
@@ -73,7 +79,13 @@ export function BookingScreenV2({ shopId }) {
 
   const shop = (catalog.shops ?? []).find((s) => s.id === shopId) ?? null;
 
-  // Anyone can browse the services; signing in is only needed to book (openSheet).
+  // Anyone can browse the services and pick a time; signing in is asked for at
+  // the Payment step (goSignIn), then restoreRef brings the booking back.
+  const restoredRef = useRef(false);
+  const restoreRef = useRef(null);
+  useEffect(() => {
+    if (!auth.loading && !requireAuth && shop) restoreRef.current?.();
+  }, [auth.loading, requireAuth, shop]);
 
   // Seed the vehicle from the saved profile once.
   useEffect(() => {
@@ -223,10 +235,6 @@ export function BookingScreenV2({ shopId }) {
 
   const openSheet = () => {
     if (!n) return;
-    if (requireAuth) {
-      router.push(`/login?next=${encodeURIComponent(`/shops/${shopId}/book-v2`)}`);
-      return;
-    }
     setError(null);
     setStep(0);
     setPayMethod(shortfall > 0 && canCard ? "card" : "wallet");
@@ -245,6 +253,54 @@ export function BookingScreenV2({ shopId }) {
     if (step === 1 && (dateClosed || !slotOk)) return setError("Pick an open time slot.");
     if (step === 2 && payMethod === "wallet" && shortfall > 0) return setError(t("insufficientBalance"));
     setStep((s) => s + 1);
+  };
+
+  // Guests: save the booking, then sign in / sign up and come back here.
+  const goSignIn = (signup) => {
+    try {
+      window.localStorage.setItem(
+        DRAFT_KEY,
+        JSON.stringify({
+          shopId, ids: selectedIds, date: isoDate, time: state.selectedTime,
+          vehicleForm, sel, kind, oil, tab, at: Date.now()
+        })
+      );
+    } catch {
+      /* storage unavailable: they just re-pick after signing in */
+    }
+    const next = encodeURIComponent(`/shops/${shopId}/book-v2`);
+    router.push(`/login?next=${next}${signup ? "&mode=signup" : ""}`);
+  };
+
+  // Back from signing in: restore the saved booking and open it at Payment.
+  // (Runs from the effect above the early return; see restoreRef.)
+  restoreRef.current = () => {
+    if (restoredRef.current || !services.length) return;
+    restoredRef.current = true;
+    let draft = null;
+    try {
+      draft = JSON.parse(window.localStorage.getItem(DRAFT_KEY) || "null");
+    } catch {
+      /* ignore */
+    }
+    if (!draft || draft.shopId !== shopId || Date.now() - (draft.at ?? 0) > DRAFT_MAX_AGE) return;
+    window.localStorage.removeItem(DRAFT_KEY);
+    const valid = new Set(services.map((s) => s.id));
+    const want = (draft.ids ?? []).filter((id) => valid.has(id));
+    if (!want.length) return;
+    for (const id of selectedIds) if (!want.includes(id)) toggleService(id);
+    for (const id of want) if (!selectedIds.includes(id)) toggleService(id);
+    if (draft.sel) setSel(draft.sel);
+    if (draft.kind) setKind(draft.kind);
+    if (typeof draft.oil === "string") setOil(draft.oil);
+    if (draft.tab) setTab(draft.tab);
+    if (draft.vehicleForm) setVehicleForm(draft.vehicleForm);
+    if (draft.date) setDate(draft.date);
+    if (draft.time) setTime(draft.time);
+    setPayMethod("wallet");
+    setError(null);
+    setStep(2);
+    setSheetOpen(true);
   };
 
   const vehiclePayload = () => ({
@@ -575,7 +631,26 @@ export function BookingScreenV2({ shopId }) {
               </>
             ) : null}
 
-            {step === 2 ? (
+            {step === 2 && requireAuth ? (
+              <>
+                <h3 className="m-0 mb-1 text-lg font-semibold">Almost done</h3>
+                <p className="mb-3 mt-0 text-[13px] text-[#8A8683]">
+                  Sign in or create a free account to pay and confirm. Your booking is kept while you do.
+                </p>
+                <Summary>
+                  <Line label="Shop" value={shop.name} />
+                  <Line label="Time" value={whenLabel} />
+                  <Line label="Vehicle" value={`${vehicleForm.model} · ${vehicleForm.plate}`} />
+                  {summaryLines}
+                  <Line label="Estimate" value={estimate} total />
+                </Summary>
+                <button type="button" onClick={() => goSignIn(true)} className="mt-1 w-full text-center text-[13px] font-semibold text-[#CB422D]">
+                  New to WASH GO!? Create an account →
+                </button>
+              </>
+            ) : null}
+
+            {step === 2 && !requireAuth ? (
               <>
                 <h3 className="m-0 mb-3 text-lg font-semibold">Payment</h3>
                 <Opt on={payMethod === "wallet"} onClick={() => setPayMethod("wallet")} title="WASH GO! wallet" sub={`Balance ${formatVnd(state.funds)}`} />
@@ -660,7 +735,11 @@ export function BookingScreenV2({ shopId }) {
                   <button type="button" className={ghostBtn} onClick={() => (step === 0 ? setSheetOpen(false) : (setError(null), setStep(step - 1)))}>
                     {step === 0 ? "Close" : "Back"}
                   </button>
-                  {step < 3 ? (
+                  {step === 2 && requireAuth ? (
+                    <button type="button" className={primaryBtn} onClick={() => goSignIn(false)}>
+                      Sign in to continue
+                    </button>
+                  ) : step < 3 ? (
                     <button type="button" className={primaryBtn} onClick={next}>
                       {["Pick a time", "Continue", "Review"][step]}
                     </button>
