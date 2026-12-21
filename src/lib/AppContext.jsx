@@ -281,6 +281,39 @@ export function AppProvider({ children }) {
 
   // Whether a write action needs the user to sign in first (backend + no user).
   const requireAuth = !demo && !auth.user;
+  // A guest: signed in with Supabase anonymous sign-in to book without an
+  // account (see continueAsGuest). Guests pay by VietQR / card at the normal
+  // price; wallet, discounts, codes and rewards need a real account (enforced
+  // in the database by public.is_guest).
+  const isGuest = Boolean(auth.user?.is_anonymous);
+
+  // Start a guest session and save the contact the shop needs (name + phone).
+  // Returns null on success or an error message.
+  const continueAsGuest = useCallback(
+    async ({ name, phone }) => {
+      if (demo || !supabase) return "Guest checkout isn't available here.";
+      let user = auth.user;
+      if (!user) {
+        const { data, error } = await supabase.auth.signInAnonymously();
+        if (error) {
+          return /anonymous/i.test(error.message)
+            ? "Guest checkout isn't switched on yet. Please sign in or create an account."
+            : error.message;
+        }
+        user = data.user;
+      }
+      const patch = { full_name: name.trim(), phone: phone.trim() };
+      const { error: upErr } = await supabase.from("profiles").update(patch).eq("id", user.id);
+      if (upErr) return upErr.message;
+      setAuth((prev) => ({
+        ...prev,
+        user: prev.user ?? user,
+        profile: prev.profile ? { ...prev.profile, ...patch } : prev.profile
+      }));
+      return null;
+    },
+    [demo, supabase, auth.user]
+  );
 
   const refreshTransactions = useCallback(async () => {
     if (demo || !supabase || !auth.user) return;
@@ -954,6 +987,8 @@ export function AppProvider({ children }) {
       auth,
       mode: demo ? "demo" : "backend",
       requireAuth,
+      isGuest,
+      continueAsGuest,
       catalog: liveCatalog,
       liveLocation,
       transactions,
@@ -993,6 +1028,8 @@ export function AppProvider({ children }) {
       auth,
       demo,
       requireAuth,
+      isGuest,
+      continueAsGuest,
       liveCatalog,
       liveLocation,
       transactions,

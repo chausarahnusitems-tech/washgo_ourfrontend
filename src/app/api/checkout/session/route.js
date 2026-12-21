@@ -44,6 +44,10 @@ export async function POST(req) {
 
   const site = siteUrl(req);
   const kind = body?.kind;
+  // Guests (anonymous sign-in) can pay for a booking; the wallet needs an account.
+  if (user.is_anonymous && kind !== "booking") {
+    return NextResponse.json({ error: "account_required" }, { status: 403 });
+  }
   const next = safeNextPath(body?.next);
   const nextParam = next ? `&next=${encodeURIComponent(next)}` : "";
 

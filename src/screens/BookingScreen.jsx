@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { images } from "../assets.js";
+import { LOGO_IMG, shopLogo } from "../data/shopBrands.js";
 import { times } from "../data/catalog.js";
 import {
   formatVnd,
@@ -545,9 +546,9 @@ export function BookingScreen({ shopId }) {
 
         <section className="mt-3 grid grid-cols-[92px_1fr] gap-3 rounded-xl border border-black/10 bg-white p-3">
           <img
-            src={shop.imageUrl || images.hero}
+            src={shopLogo(shop) || shop.imageUrl || images.hero}
             alt={shop.name}
-            className={`h-24 w-24 rounded-lg object-cover ${shop.imageUrl ? "" : shop.imagePosition ?? "object-[58%_center]"}`}
+            className={`h-24 w-24 rounded-lg object-cover ${shop.imageUrl ? "" : shop.imagePosition ?? "object-[58%_center]"}${shopLogo(shop) ? ` ${LOGO_IMG}` : ""}`}
           />
           <div className="min-w-0">
             <small className="text-neutral-500">{t("serviceSummary")}</small>

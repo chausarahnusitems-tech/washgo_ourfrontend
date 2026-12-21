@@ -42,7 +42,12 @@ export function HomeScreen() {
     onLang: setLang,
     onHome: () => router.push("/"),
     onSearch: (value) => setParams({ q: value }),
-    onShop: (id) => router.push(`/explore?shop=${id}`),
+    // Clicking a shop opens its services page directly. Directory-only shops
+    // can't be booked, so they still open on the map.
+    onShop: (id) => {
+      const shop = (catalog.shops ?? []).find((s) => s.id === id);
+      router.push(shop?.listingType === "directory" ? `/explore?shop=${id}` : `/shops/${id}/book-v2`);
+    },
     onExplore: () => router.push("/explore"),
     onService: (serviceId) => {
       // Tiles backed by a real catalog service (Car Wash / Interior / Detailing)

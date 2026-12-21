@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { images } from "../assets.js";
+import { LOGO_IMG, shopLogo } from "../data/shopBrands.js";
 import { times } from "../data/catalog.js";
 import {
   formatVnd,
@@ -177,9 +178,9 @@ export function BookingDetailScreen({ bookingId }) {
         <div className="overflow-hidden rounded-2xl border border-black/10 bg-white">
           <div className="relative h-40 w-full overflow-hidden bg-neutral-100">
             <img
-              src={shop.imageUrl || images.hero}
+              src={shopLogo(shop) || shop.imageUrl || images.hero}
               alt={shop.name}
-              className={`h-full w-full object-cover ${shop.imageUrl ? "object-center" : shop.imagePosition}`}
+              className={`h-full w-full object-cover ${shop.imageUrl ? "object-center" : shop.imagePosition}${shopLogo(shop) ? ` ${LOGO_IMG}` : ""}`}
             />
             <span className={`absolute left-3 top-3 inline-flex rounded-full px-3 py-1 text-xs font-black uppercase tracking-wide ${statusTones[status]}`}>
               {statusLabel}

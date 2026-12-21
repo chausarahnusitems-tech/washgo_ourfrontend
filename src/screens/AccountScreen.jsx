@@ -69,7 +69,8 @@ function SettingsCard() {
     uploadAvatar,
     profileComplete,
     profileRewardClaimed,
-    claimProfileReward
+    claimProfileReward,
+    isGuest
   } = useApp();
   const fileRef = useRef(null);
   const [editing, setEditing] = useState(false);
@@ -130,6 +131,22 @@ function SettingsCard() {
   return (
     <section className="rounded-2xl border border-black/10 bg-white p-5">
       <h2 className="font-display text-lg font-black">{t("settings")}</h2>
+
+      {isGuest ? (
+        <div className="mt-4 rounded-2xl bg-wash-50 p-4">
+          <div className="text-sm font-bold text-ink">You&apos;re booking as a guest</div>
+          <p className="mt-1 text-xs text-neutral-600">
+            Your bookings are saved on this device only. Create a free account to keep them, and get
+            member discounts, promo codes, wallet payment and a free wash after every 5.
+          </p>
+          <a
+            href={`/login?mode=signup&next=${encodeURIComponent("/account")}`}
+            className="mt-3 inline-flex min-h-10 items-center rounded-full bg-wash-500 px-4 text-sm font-bold text-white"
+          >
+            Create account
+          </a>
+        </div>
+      ) : null}
 
       {/* Profile details */}
       <div className="mt-4 flex items-center justify-between">

@@ -1,4 +1,5 @@
 import { images } from "../../assets.js";
+import { LOGO_IMG, shopLogo } from "../../data/shopBrands.js";
 import { formatVnd, getBookingStatus } from "../../lib/booking.js";
 import { Icon } from "../../components/ui/Icon.jsx";
 
@@ -30,9 +31,9 @@ export function BookingCard({ booking, shop, t, onClick }) {
   const inner = (
     <>
       <img
-        src={shop.imageUrl || images.hero}
+        src={shopLogo(shop) || shop.imageUrl || images.hero}
         alt={shop.name}
-        className={`h-[84px] w-[84px] rounded-xl object-cover ${shop.imageUrl ? "object-center" : "object-[58%_center]"}`}
+        className={`h-[84px] w-[84px] rounded-xl object-cover ${shop.imageUrl ? "object-center" : "object-[58%_center]"}${shopLogo(shop) ? ` ${LOGO_IMG}` : ""}`}
       />
       <div className="min-w-0">
         <span className={`inline-flex rounded-full px-2 py-0.5 text-[0.6rem] font-black uppercase tracking-wide ${statusTones[status]}`}>

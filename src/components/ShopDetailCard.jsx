@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { images } from "../assets.js";
+import { shopLogo } from "../data/shopBrands.js";
 import { services as serviceCatalog } from "../data/catalog.js";
 import { formatVnd } from "../lib/booking.js";
 import { useApp } from "../lib/AppContext.jsx";
@@ -332,8 +333,19 @@ export function ShopDetailCard({ shop, t, onClose, onBack, onBook, variant = "de
         <OfferBox shop={shop} className="mt-3" />
 
         {/* Owner-uploaded gallery: a scroll-snap row when there's more than one
-            photo, otherwise the single cover. Falls back to the hero image. */}
-        {shop.imageUrls?.length > 1 ? (
+            photo, otherwise the single cover. Falls back to the hero image.
+            A shop with a logo (shopBrands.js) shows it as the banner instead. */}
+        {shopLogo(shop) ? (
+          <div
+            role="img"
+            aria-label={shop.name}
+            className={cx(
+              "mt-4 w-full rounded-xl border border-[#E7E5E4] bg-white bg-[length:70%] bg-center bg-no-repeat",
+              isMobile ? "h-48" : "h-44"
+            )}
+            style={{ backgroundImage: `url(${shopLogo(shop)})` }}
+          />
+        ) : shop.imageUrls?.length > 1 ? (
           <div className="mt-4 flex snap-x snap-mandatory gap-2 overflow-x-auto rounded-xl">
             {shop.imageUrls.map((url, i) => (
               <img

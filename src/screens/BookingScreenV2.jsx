@@ -6,7 +6,7 @@
 // BookingScreen so it can be reviewed without changing the live flow. It uses
 // the same booking logic (AppContext.confirmBooking / startCheckout).
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { times } from "../data/catalog.js";
 import {
@@ -33,6 +33,7 @@ import { CarModelPicker } from "../components/booking/CarModelPicker.jsx";
 import { ServiceDetailsView } from "../components/ServiceDetailsView.jsx";
 import { OfferBadge, OfferBox } from "../components/ShopOffer.jsx";
 import { itemPrice, menuItems, shopMenu, variantId } from "../data/shopMenus.js";
+import { shopLogo } from "../data/shopBrands.js";
 
 // Reference palette (WASH GO! brand sheet): red #CB422D, ink #241F1E, mist #F1F1F2.
 const FONT_HREF = "https://fonts.googleapis.com/css2?family=Anton&family=Poppins:wght@400;500;600;700&display=swap";
@@ -45,12 +46,18 @@ const primaryBtn =
   "min-h-12 flex-1 rounded-[14px] bg-[#CB422D] px-4 font-semibold text-white disabled:cursor-not-allowed disabled:bg-[#8A8683]";
 const ghostBtn = "min-h-12 flex-[.6] rounded-[14px] bg-[#F1F1F2] px-4 font-semibold text-[#241F1E]";
 
+// A guest's booking in progress, kept in the browser while they sign in or sign
+// up (which reloads the page, or leaves the site for Google) so they come back
+// to the same booking at the Payment step.
+const DRAFT_KEY = "washgo.bookingDraft";
+const DRAFT_MAX_AGE = 60 * 60 * 1000; // 1 hour
+
 export function BookingScreenV2({ shopId }) {
   const router = useRouter();
   const onBack = useBackOr("/explore");
   const supabase = useMemo(() => createClient(), []);
   const {
-    t, state, catalog, mode, auth, requireAuth, promo, applyPromo, clearPromo,
+    t, state, catalog, mode, auth, requireAuth, isGuest, continueAsGuest, promo, applyPromo, clearPromo,
     setDate, setTime, toggleService, setVehicle, confirmBooking
   } = useApp();
 
@@ -62,6 +69,9 @@ export function BookingScreenV2({ shopId }) {
   const [availability, setAvailability] = useState(null);
   const [detailsService, setDetailsService] = useState(null);
   const [vehicleForm, setVehicleForm] = useState({ model: "", plate: "", notes: "" });
+  // Guest checkout contact (saved to the guest's profile; the shop sees it).
+  const [guestForm, setGuestForm] = useState({ name: "", phone: "" });
+  const [guestBusy, setGuestBusy] = useState(false);
   const [promoInput, setPromoInput] = useState("");
   const [promoError, setPromoError] = useState(false);
   // Shop menu selections (only used when the shop has a menu, see shopMenus.js).
@@ -72,12 +82,28 @@ export function BookingScreenV2({ shopId }) {
 
   const shop = (catalog.shops ?? []).find((s) => s.id === shopId) ?? null;
 
-  // Same sign-in gate as the current booking screen.
+  // Anyone can browse the services and pick a time; signing in is asked for at
+  // the Payment step (goSignIn), then restoreRef brings the booking back.
+  const restoredRef = useRef(false);
+  const restoreRef = useRef(null);
   useEffect(() => {
-    if (!auth.loading && requireAuth) {
-      router.replace(`/login?next=${encodeURIComponent(`/shops/${shopId}/book-v2`)}`);
+    if (!auth.loading && !requireAuth && shop) restoreRef.current?.();
+  }, [auth.loading, requireAuth, shop]);
+
+  // Guests pay by VietQR / card only (no wallet), and promo codes need an account.
+  useEffect(() => {
+    if (isGuest && payMethod !== "card") setPayMethod("card");
+  }, [isGuest, payMethod]);
+  useEffect(() => {
+    if (isGuest && promo) clearPromo();
+  }, [isGuest, promo, clearPromo]);
+  // Prefill the guest contact from a returning guest's profile.
+  useEffect(() => {
+    const p = auth.profile;
+    if (p && (p.full_name || p.phone)) {
+      setGuestForm((f) => (f.name || f.phone ? f : { name: p.full_name || "", phone: p.phone || "" }));
     }
-  }, [auth.loading, requireAuth, router, shopId]);
+  }, [auth.profile]);
 
   // Seed the vehicle from the saved profile once.
   useEffect(() => {
@@ -122,8 +148,8 @@ export function BookingScreenV2({ shopId }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [sheetOpen, step]);
 
-  if (!shop || shop.listingType === "directory" || (!auth.loading && requireAuth)) {
-    const msg = !shop ? t("shopNotFound") : shop.listingType === "directory" ? t("notBookable") : t("signInToBook");
+  if (!shop || shop.listingType === "directory") {
+    const msg = !shop ? t("shopNotFound") : t("notBookable");
     return (
       <Frame>
         <BackLink onClick={onBack} />
@@ -154,9 +180,9 @@ export function BookingScreenV2({ shopId }) {
   const discount = getDiscount(state.selectedPlan, selectedIds, services);
   const total = getTotal(state.selectedPlan, selectedIds, services);
   const standardId = shop.standardServiceId || "exterior";
-  const redeeming = Boolean(state.pendingVoucher && state.voucher && selectedIds.includes(standardId));
+  const redeeming = !isGuest && Boolean(state.pendingVoucher && state.voucher && selectedIds.includes(standardId));
   const freeWash = redeeming ? (selected.find((s) => s.id === standardId)?.price ?? 0) : 0;
-  const coupon = redeeming ? 0 : getCouponDiscount(promo, subtotal, discount);
+  const coupon = redeeming || isGuest ? 0 : getCouponDiscount(promo, subtotal, discount);
   const charge = Math.max(0, total - coupon - freeWash);
   const shortfall = Math.max(0, charge - state.funds);
   const canCard = mode === "backend" && charge > 0 && !redeeming;
@@ -243,8 +269,72 @@ export function BookingScreenV2({ shopId }) {
     setError(null);
     if (step === 0 && !vehicleOk) return setError(t("vehicleRequired"));
     if (step === 1 && (dateClosed || !slotOk)) return setError("Pick an open time slot.");
+    if (step === 2 && isGuest && !canCard) return setError("Free bookings need an account. Please sign in or create one.");
     if (step === 2 && payMethod === "wallet" && shortfall > 0) return setError(t("insufficientBalance"));
     setStep((s) => s + 1);
+  };
+
+  // "Continue as guest": a guest session (no account) + the contact the shop
+  // needs. The sheet stays open and moves on to Payment (VietQR / card).
+  const onContinueAsGuest = async () => {
+    setError(null);
+    const name = guestForm.name.trim();
+    const phone = guestForm.phone.replace(/[\s.-]/g, "");
+    if (!name) return setError("Please enter your name.");
+    if (!/^(\+?84|0)\d{9,10}$/.test(phone)) return setError("Please enter a valid phone number.");
+    setGuestBusy(true);
+    const err = await continueAsGuest({ name, phone });
+    setGuestBusy(false);
+    if (err) return setError(err);
+    setPayMethod("card");
+  };
+
+  // Guests: save the booking, then sign in / sign up and come back here.
+  const goSignIn = (signup) => {
+    try {
+      window.localStorage.setItem(
+        DRAFT_KEY,
+        JSON.stringify({
+          shopId, ids: selectedIds, date: isoDate, time: state.selectedTime,
+          vehicleForm, sel, kind, oil, tab, at: Date.now()
+        })
+      );
+    } catch {
+      /* storage unavailable: they just re-pick after signing in */
+    }
+    const next = encodeURIComponent(`/shops/${shopId}/book-v2`);
+    router.push(`/login?next=${next}${signup ? "&mode=signup" : ""}`);
+  };
+
+  // Back from signing in: restore the saved booking and open it at Payment.
+  // (Runs from the effect above the early return; see restoreRef.)
+  restoreRef.current = () => {
+    if (restoredRef.current || !services.length) return;
+    restoredRef.current = true;
+    let draft = null;
+    try {
+      draft = JSON.parse(window.localStorage.getItem(DRAFT_KEY) || "null");
+    } catch {
+      /* ignore */
+    }
+    if (!draft || draft.shopId !== shopId || Date.now() - (draft.at ?? 0) > DRAFT_MAX_AGE) return;
+    window.localStorage.removeItem(DRAFT_KEY);
+    const valid = new Set(services.map((s) => s.id));
+    const want = (draft.ids ?? []).filter((id) => valid.has(id));
+    if (!want.length) return;
+    for (const id of selectedIds) if (!want.includes(id)) toggleService(id);
+    for (const id of want) if (!selectedIds.includes(id)) toggleService(id);
+    if (draft.sel) setSel(draft.sel);
+    if (draft.kind) setKind(draft.kind);
+    if (typeof draft.oil === "string") setOil(draft.oil);
+    if (draft.tab) setTab(draft.tab);
+    if (draft.vehicleForm) setVehicleForm(draft.vehicleForm);
+    if (draft.date) setDate(draft.date);
+    if (draft.time) setTime(draft.time);
+    setPayMethod("wallet");
+    setError(null);
+    setStep(2);
+    setSheetOpen(true);
   };
 
   const vehiclePayload = () => ({
@@ -318,7 +408,9 @@ export function BookingScreenV2({ shopId }) {
           {/* Shop header card, offer box on the right on wider screens. */}
           <div className="rounded-[22px] border border-[#E7E5E4] bg-white p-5 md:grid md:grid-cols-[minmax(0,1fr)_minmax(240px,320px)] md:items-center md:gap-x-6">
             <div className="min-w-0">
-              {shop.imageUrl ? (
+              {shopLogo(shop) ? (
+                <img src={shopLogo(shop)} alt={shop.name} className="mb-2.5 block w-[200px] max-w-full" />
+              ) : shop.imageUrl ? (
                 <img src={shop.imageUrl} alt="" className="mb-3 h-20 w-32 rounded-xl object-cover" />
               ) : null}
               <h1 className="m-0 flex flex-wrap items-center gap-2 text-[clamp(20px,2.4vw,28px)] font-semibold leading-tight">
@@ -573,10 +665,66 @@ export function BookingScreenV2({ shopId }) {
               </>
             ) : null}
 
-            {step === 2 ? (
+            {step === 2 && requireAuth ? (
+              <>
+                <h3 className="m-0 mb-1 text-lg font-semibold">Almost done</h3>
+                <Summary>
+                  <Line label="Shop" value={shop.name} />
+                  <Line label="Time" value={whenLabel} />
+                  <Line label="Vehicle" value={`${vehicleForm.model} · ${vehicleForm.plate}`} />
+                  {summaryLines}
+                  <Line label="Estimate" value={estimate} total />
+                </Summary>
+
+                <div className="mt-1 rounded-[14px] border border-[#E7E5E4] p-3.5">
+                  <div className="text-sm font-semibold">Book as a guest</div>
+                  <p className="mb-1 mt-0.5 text-xs text-[#8A8683]">
+                    No account needed. Pay the normal price by VietQR; the shop contacts you on this number.
+                  </p>
+                  <Field label="Your name *">
+                    <input
+                      value={guestForm.name}
+                      onChange={(e) => setGuestForm({ ...guestForm, name: e.target.value })}
+                      placeholder="Nguyễn Văn A"
+                      autoComplete="name"
+                      className={inputCls}
+                    />
+                  </Field>
+                  <Field label="Phone number *">
+                    <input
+                      value={guestForm.phone}
+                      onChange={(e) => setGuestForm({ ...guestForm, phone: e.target.value })}
+                      placeholder="0901 234 567"
+                      inputMode="tel"
+                      autoComplete="tel"
+                      className={inputCls}
+                    />
+                  </Field>
+                </div>
+
+                <div className="mt-2.5 rounded-[14px] bg-[#FCEDEA] p-3.5 text-[13px]">
+                  <div className="font-semibold text-[#CB422D]">Have an account? Save more</div>
+                  <p className="mb-2 mt-0.5 text-xs text-[#241F1E]">
+                    Member discounts, free washes (wash 5, get 1 free), promo codes and wallet payment.
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" className={cx(pill, "bg-white text-[#CB422D]")} onClick={() => goSignIn(false)}>
+                      Sign in
+                    </button>
+                    <button type="button" className={cx(pill, "bg-white text-[#CB422D]")} onClick={() => goSignIn(true)}>
+                      Create account
+                    </button>
+                  </div>
+                </div>
+              </>
+            ) : null}
+
+            {step === 2 && !requireAuth ? (
               <>
                 <h3 className="m-0 mb-3 text-lg font-semibold">Payment</h3>
-                <Opt on={payMethod === "wallet"} onClick={() => setPayMethod("wallet")} title="WASH GO! wallet" sub={`Balance ${formatVnd(state.funds)}`} />
+                {isGuest ? null : (
+                  <Opt on={payMethod === "wallet"} onClick={() => setPayMethod("wallet")} title="WASH GO! wallet" sub={`Balance ${formatVnd(state.funds)}`} />
+                )}
                 {canCard ? (
                   <Opt on={payMethod === "card"} onClick={() => setPayMethod("card")} title={t("payByCard")} sub={t("securedByPayos")} />
                 ) : null}
@@ -589,7 +737,15 @@ export function BookingScreenV2({ shopId }) {
                     {t("insufficientBalance")} · {t("shortBy")} {formatVnd(shortfall)} — {t("topUpToBook")} →
                   </button>
                 ) : null}
-                {!redeeming ? (
+                {isGuest ? (
+                  <p className="m-0 rounded-xl bg-[#F1F1F2] px-3 py-2.5 text-xs text-[#8A8683]">
+                    Booking as a guest at the normal price.{" "}
+                    <button type="button" className="font-semibold text-[#CB422D]" onClick={() => goSignIn(true)}>
+                      Create an account
+                    </button>{" "}
+                    for member discounts, promo codes and free washes.
+                  </p>
+                ) : !redeeming ? (
                   promo ? (
                     <div className="flex items-center justify-between rounded-xl bg-[#DCFCE7] px-3 py-2 text-sm font-semibold text-[#16A34A]">
                       <span>{promo.code} · {t("codeApplied")}</span>
@@ -658,7 +814,11 @@ export function BookingScreenV2({ shopId }) {
                   <button type="button" className={ghostBtn} onClick={() => (step === 0 ? setSheetOpen(false) : (setError(null), setStep(step - 1)))}>
                     {step === 0 ? "Close" : "Back"}
                   </button>
-                  {step < 3 ? (
+                  {step === 2 && requireAuth ? (
+                    <button type="button" className={primaryBtn} onClick={onContinueAsGuest} disabled={guestBusy}>
+                      {guestBusy ? "…" : "Continue as guest"}
+                    </button>
+                  ) : step < 3 ? (
                     <button type="button" className={primaryBtn} onClick={next}>
                       {["Pick a time", "Continue", "Review"][step]}
                     </button>
